@@ -41,6 +41,19 @@ struct GlassCard<Content: View>: View {
                         .strokeBorder(.quaternary, lineWidth: 0.5)
                 }
             }
+            .modifier(LiquidGlass(cornerRadius: cornerRadius))
+    }
+}
+
+/// iOS 26+ 使用系统真正的 Liquid Glass；低版本回退为上方材质+描边。
+private struct LiquidGlass: ViewModifier {
+    let cornerRadius: CGFloat
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            content
+        }
     }
 }
 
@@ -66,6 +79,7 @@ struct GlassCircleButton: View {
                 .overlay {
                     Circle().strokeBorder(.quaternary, lineWidth: 0.5)
                 }
+                .modifier(LiquidGlass(cornerRadius: 20))
         }
         .buttonStyle(.plain)
     }

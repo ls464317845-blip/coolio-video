@@ -10,22 +10,25 @@ enum PanAxis {
 }
 
 /// 承载 AVPlayerLayer 的 UIView，负责原始手势识别。
-/// 统一使用"从起点开始的累计位移"作为手势量，使亮度/音量/进度三者手感一致。
+/// 单指：左侧亮度 / 右侧音量 / 中间水平进度；双指：移动画面位置。
 final class PlayerLayerView: UIView {
     let playerLayer = AVPlayerLayer()
 
     var onTap: (() -> Void)?
     var onDoubleTap: (() -> Void)?
     var onPanBegan: ((PanAxis) -> Void)?
-    var onPanProgress: ((PanAxis, CGFloat) -> Void)?   // 归一化累计位移：上滑/右滑为正
+    var onPanProgress: ((PanAxis, CGFloat) -> Void)?
     var onPanEnded: (() -> Void)?
     var onPinch: ((CGFloat) -> Void)?
+    var onMoveBegan: (() -> Void)?
+    var onMoveChanged: ((CGPoint) -> Void)?   // 累计位移
+    var onMoveEnded: (() -> Void)?
 
     private var panAxis: PanAxis?
-    private var panStart: CGPoint = .zero
     private var startValue: CGFloat = 0
+    private var moveStart: CGPoint = .zero
 
-    /// 由外部注入起点处的当前值（亮度/音量/进度秒），保证绝对调节、手感线性一致
+    /// 注入起点处的当前值，保证绝对调节、三轴手感一致
     var baselineProvider: ((PanAxis) -> CGFloat)?
 
     override init(frame: CGRect) {
@@ -45,11 +48,18 @@ final class PlayerLayerView: UIView {
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
 
+        let move = UIPanGestureRecognizer(target: self, action: #selector(handleMove(_:)))
+        move.minimumNumberOfTouches = 2
+        move.maximumNumberOfTouches = 2
+        move.delegate = self
+
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
 
         addGestureRecognizer(tap)
         addGestureRecognizer(doubleTap)
         addGestureRecognizer(pan)
+        addGestureRecognizer(move)
         addGestureRecognizer(pinch)
     }
 
@@ -71,8 +81,6 @@ final class PlayerLayerView: UIView {
 
         switch gesture.state {
         case .began:
-            panStart = location
-            // 起点区域决定轴向；水平滑动优先判定为 seek
             if location.x < w * 0.32 {
                 panAxis = .brightness
             } else if location.x > w * 0.68 {
@@ -87,11 +95,10 @@ final class PlayerLayerView: UIView {
 
         case .changed:
             guard let axis = panAxis else { return }
-            // 累计位移归一化：垂直按屏高、水平按屏宽，上滑和右滑为正
             let progress: CGFloat
             switch axis {
             case .brightness, .volume:
-                progress = -translation.y / h * 2.2   // 提高灵敏度
+                progress = -translation.y / h * 2.2
             case .seek:
                 progress = translation.x / w * 2.2
             }
@@ -101,6 +108,21 @@ final class PlayerLayerView: UIView {
             onPanEnded?()
             panAxis = nil
 
+        default:
+            break
+        }
+    }
+
+    @objc private func handleMove(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            moveStart = gesture.translation(in: self)
+            onMoveBegan?()
+        case .changed:
+            let t = gesture.translation(in: self)
+            onMoveChanged?(CGPoint(x: t.x - moveStart.x, y: t.y - moveStart.y))
+        case .ended, .cancelled:
+            onMoveEnded?()
         default:
             break
         }
@@ -117,6 +139,7 @@ extension PlayerLayerView: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UIPinchGestureRecognizer || other is UIPinchGestureRecognizer { return true }
+        if gestureRecognizer is UIPanGestureRecognizer && other is UIPanGestureRecognizer { return true }
         return false
     }
 }
@@ -130,6 +153,9 @@ struct PlayerView: UIViewRepresentable {
     var onPanProgress: ((PanAxis, CGFloat) -> Void)?
     var onPanEnded: (() -> Void)?
     var onPinch: ((CGFloat) -> Void)?
+    var onMoveBegan: (() -> Void)?
+    var onMoveChanged: ((CGPoint) -> Void)?
+    var onMoveEnded: (() -> Void)?
     var baselineProvider: ((PanAxis) -> CGFloat)?
     var onLayerReady: ((AVPlayerLayer) -> Void)?
 
@@ -148,6 +174,9 @@ struct PlayerView: UIViewRepresentable {
         uiView.onPanProgress = onPanProgress
         uiView.onPanEnded = onPanEnded
         uiView.onPinch = onPinch
+        uiView.onMoveBegan = onMoveBegan
+        uiView.onMoveChanged = onMoveChanged
+        uiView.onMoveEnded = onMoveEnded
         uiView.baselineProvider = baselineProvider
     }
 }

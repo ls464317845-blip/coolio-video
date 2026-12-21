@@ -10,6 +10,7 @@ struct VideosView: View {
     @State private var showFolderPicker = false
     @State private var showPrivate = false
     @State private var playing: VideoItem?
+    @State private var logoPressCount = 0
     @State private var pendingPrivateMove: VideoItem?
     @State private var toast: String?
 
@@ -50,17 +51,12 @@ struct VideosView: View {
             case .failure(let error): library.errorMessage = error.localizedDescription
             }
         }
-        .fileImporter(
-            isPresented: $showFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first { library.authorizeFolder(url) }
-            case .failure(let error):
-                library.errorMessage = error.localizedDescription
+        .sheet(isPresented: $showFolderPicker) {
+            FolderPicker { url in
+                library.authorizeFolder(url)
+                showFolderPicker = false
             }
+            .ignoresSafeArea()
         }
         .alert("提示", isPresented: showToast) { Button("好", role: .cancel) {} } message: { Text(toast ?? "") }
         .alert("提示", isPresented: Binding(
@@ -91,6 +87,13 @@ struct VideosView: View {
                         .foregroundStyle(DS.accent)
                 }
                 .frame(width: 48, height: 48)
+                .onTapGesture(count: 5) {
+                    // 隐蔽入口：连点 Logo 5 次进入私密文件夹
+                    showPrivate = true
+                }
+                .onLongPressGesture(minimumDuration: 1.2) {
+                    showPrivate = true
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("本地影片库").font(.headline)
                     Text("\(library.plainVideos.count) 个视频 · \(library.authorizedFolders.count) 个授权文件夹")
@@ -112,17 +115,6 @@ struct VideosView: View {
             SectionHeader("文件夹", systemImage: "folder.fill")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    // 私密文件夹入口（需求 8）
-                    Button { showPrivate = true } label: {
-                        FolderTile(
-                            title: "私密文件夹",
-                            count: library.vaultVideos.count,
-                            systemImage: "lock.shield.fill",
-                            tint: .orange
-                        )
-                    }
-                    .buttonStyle(.plain)
-
                     // App 自带文件夹
                     FolderTile(
                         title: "我的视频",

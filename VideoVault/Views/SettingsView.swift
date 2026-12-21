@@ -28,11 +28,8 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            // MARK: 私密文件夹
-            Section("私密文件夹") {
-                NavigationLink { VaultView() } label: {
-                    Label("打开私密文件夹", systemImage: "lock.shield.fill")
-                }
+            // MARK: 隐私保护（入口隐蔽：连点"关于"里的版本号 5 次进入私密文件夹）
+            Section("隐私保护") {
                 Picker("默认解锁方式", selection: $settings.unlockMethod) {
                     ForEach(UnlockMethod.allCases) { method in
                         Text(method.title).tag(method)
@@ -97,23 +94,25 @@ struct SettingsView: View {
 
             // MARK: 关于
             Section("关于") {
-                HStack { Text("版本"); Spacer(); Text("1.1").foregroundStyle(.secondary) }
+                HStack {
+                    Text("版本"); Spacer()
+                    Text("1.2").foregroundStyle(.secondary)
+                        .onTapGesture(count: 5) { showPrivate = true }
+                }
                 HStack { Text("加密"); Spacer(); Text("AES-256-GCM").foregroundStyle(.secondary) }
                 Button("清理播放缓存") { library.clearTemporaryFiles(); message = "缓存已清理" }
             }
         }
         .navigationTitle("设置")
-        .fileImporter(
-            isPresented: $showFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first { library.authorizeFolder(url) }
-            case .failure(let error):
-                library.errorMessage = error.localizedDescription
+        .sheet(isPresented: $showPrivate) {
+            NavigationStack { VaultView() }
+        }
+        .sheet(isPresented: $showFolderPicker) {
+            FolderPicker { url in
+                library.authorizeFolder(url)
+                showFolderPicker = false
             }
+            .ignoresSafeArea()
         }
         .alert("提示", isPresented: Binding(
             get: { message != nil },

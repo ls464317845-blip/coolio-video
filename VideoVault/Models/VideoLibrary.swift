@@ -3,13 +3,13 @@ import AVFoundation
 import SwiftUI
 
 /// 管理三类文件夹：
-/// - App 自带文件夹：Documents/Videos/（打开 App 即创建，可用「文件」App 拖入）
-/// - 用户授权文件夹：通过安全作用域 bookmark 持久化，重启后仍可访问
-/// - 私密文件夹：Documents/Vault/（AES-GCM 加密，.vvenc）
+/// - App 自带文件夹：<Documents>/XSPlayer/Videos/（打开 App 即创建，可在「文件」App 中移入视频）
+/// - 用户授权文件夹：通过 UIDocumentPicker 选择并持久化 bookmark，重启后仍可访问
+/// - 私密文件夹：<Documents>/XSPlayer/Private/（AES-GCM 加密，.vvenc）
 final class VideoLibrary: ObservableObject {
     static let shared = VideoLibrary()
 
-    @Published var plainVideos: [VideoItem] = []          // 普通视频（自带 + 授权）
+    @Published var plainVideos: [VideoItem] = []
     @Published var vaultVideos: [VideoItem] = []
     @Published var authorizedFolders: [AuthorizedFolder] = []
     @Published var errorMessage: String?
@@ -18,15 +18,20 @@ final class VideoLibrary: ObservableObject {
     private let crypto = CryptoManager.shared
     private let bookmarksKey = "vv.authorizedFolders"
 
+    /// App 自带根目录名（对应「下载/XSPlayer」的语义，见 README 说明）
+    static let rootFolderName = "XSPlayer"
+
     private var documentsURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
-    var videosURL: URL { documentsURL.appendingPathComponent("Videos", isDirectory: true) }
-    var vaultURL: URL { documentsURL.appendingPathComponent("Vault", isDirectory: true) }
+    /// 媒体根目录：<Documents>/XSPlayer
+    var rootURL: URL { documentsURL.appendingPathComponent(Self.rootFolderName, isDirectory: true) }
+    var videosURL: URL { rootURL.appendingPathComponent("Videos", isDirectory: true) }
+    var vaultURL: URL { rootURL.appendingPathComponent("Private", isDirectory: true) }
 
     private let videoExts = ["mp4", "mov", "m4v", "avi", "mkv", "wmv", "flv", "webm"]
 
-    /// 已解析并处于安全作用域访问中的授权文件夹 URL
+    /// 已解析并处于访问状态的授权文件夹 URL
     private var resolvedFolderURLs: [UUID: URL] = [:]
 
     private init() {
@@ -38,38 +43,41 @@ final class VideoLibrary: ObservableObject {
     // MARK: - 文件夹
 
     private func prepareFolders() {
-        for url in [videosURL, vaultURL] {
+        for url in [rootURL, videosURL, vaultURL] {
             if !fm.fileExists(atPath: url.path) {
                 try? fm.createDirectory(at: url, withIntermediateDirectories: true)
             }
         }
     }
 
-    /// 打开 App 时重新扫描（入口处调用，确保移入的新视频被看到）
     func prepareAndScan() {
         prepareFolders()
         refresh()
     }
 
-    func documentsDirectoryDescription() -> String { documentsURL.path }
+    func documentsDirectoryDescription() -> String { rootURL.path }
 
-    // MARK: - 授权文件夹（安全作用域 bookmark）
+    // MARK: - 授权文件夹（bookmark 持久化）
 
-    /// 选择文件夹后调用，保存 bookmark 并持久化，重启后仍可用。
+    /// 由 FolderPicker 选中文件夹后调用：保存 bookmark、立即解析访问、刷新。
     func authorizeFolder(_ url: URL) {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try url.bookmarkData(
-                options: [],
+                options: [.minimalBookmark],
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
+            let id = UUID()
             if !authorizedFolders.contains(where: { $0.name == url.lastPathComponent }) {
-                let folder = AuthorizedFolder(id: UUID(), name: url.lastPathComponent, bookmarkData: data)
+                let folder = AuthorizedFolder(id: id, name: url.lastPathComponent, bookmarkData: data)
                 authorizedFolders.append(folder)
                 persistBookmarks()
             }
+            // 关键：立即把选中的文件夹加入解析表，否则刷新时会被跳过
+            url.startAccessingSecurityScopedResource()
+            resolvedFolderURLs[id] = url
             refresh()
         } catch {
             errorMessage = "授权文件夹失败：\(error.localizedDescription)"
@@ -108,11 +116,10 @@ final class VideoLibrary: ObservableObject {
         }
     }
 
-    // MARK: - 扫描
+    // MARK: - 扫描（递归）
 
-    /// 刷新所有文件夹的视频列表（自带 + 授权 + 私密）
     func refresh() {
-        var plain: [VideoItem] = scan(folder: videosURL, encrypted: false, source: .own, folderName: "视频")
+        var plain: [VideoItem] = scan(folder: videosURL, encrypted: false, source: .own, folderName: "我的视频")
         for folder in authorizedFolders {
             guard let root = resolvedFolderURLs[folder.id] else { continue }
             plain.append(contentsOf: scan(folder: root, encrypted: false, source: .authorized(folder.id), folderName: folder.name))
@@ -122,43 +129,73 @@ final class VideoLibrary: ObservableObject {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
+    /// 递归扫描文件夹（含子目录），视频相对路径保留子目录结构。
     private func scan(folder: URL, encrypted: Bool, source: VideoSource, folderName: String) -> [VideoItem] {
-        guard let files = try? fm.contentsOfDirectory(
+        guard let enumerator = fm.enumerator(
             at: folder,
             includingPropertiesForKeys: [.fileSizeKey, .creationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
 
-        return files.compactMap { url in
+        var items: [VideoItem] = []
+        for case let url as URL in enumerator {
             let ext = url.pathExtension.lowercased()
             let isEnc = ext == "vvenc"
             if encrypted {
-                guard isEnc else { return nil }
+                guard isEnc else { continue }
             } else {
-                guard videoExts.contains(ext) else { return nil }
+                guard videoExts.contains(ext) else { continue }
             }
             let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
-            return VideoItem(
+            let relative = relativePath(of: url, under: folder)
+            let subFolder = (relative as NSString).deletingLastPathComponent
+            let groupName = subFolder.isEmpty || subFolder == "." ? folderName : subFolder
+            items.append(VideoItem(
                 id: UUID(),
                 name: decryptedName(for: url.lastPathComponent, encrypted: encrypted),
-                relativePath: url.lastPathComponent,
+                relativePath: relative,
                 size: Int64(values?.fileSize ?? 0),
                 createdAt: values?.creationDate ?? Date(),
                 isEncrypted: encrypted,
-                folderName: folderName,
+                folderName: groupName,
                 source: source
-            )
+            ))
         }
+        return items
     }
 
-    /// MX Player 风格的文件夹分组
+    private func relativePath(of url: URL, under root: URL) -> String {
+        let path = url.path
+        let rootPath = root.path
+        if path.hasPrefix(rootPath) {
+            return String(path.dropFirst(rootPath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        return url.lastPathComponent
+    }
+
+    /// 选集：与给定视频同文件夹下的其它视频
+    func episodes(for item: VideoItem) -> [VideoItem] {
+        let pool: [VideoItem]
+        switch item.source {
+        case .vault: pool = vaultVideos
+        case .own: pool = plainVideos.filter { if case .own = $0.source { return true } else { return false } }
+        case .authorized(let id):
+            pool = plainVideos.filter { if case .authorized(let a) = $0.source { return a == id } else { return false } }
+        }
+        // 同一相对子目录
+        let dir = (item.relativePath as NSString).deletingLastPathComponent
+        let sameDir = pool.filter { (($0.relativePath as NSString).deletingLastPathComponent) == dir }
+        return sameDir.isEmpty ? pool : sameDir
+    }
+
+    /// MX Player 风格分组
     func groupedVideos(_ items: [VideoItem]) -> [VideoGroup] {
         var groups: [String: VideoGroup] = [:]
         for item in items {
             let key: String
             switch item.source {
-            case .own: key = "own"
-            case .authorized(let id): key = "auth-\(id.uuidString)"
+            case .own: key = "own|\(item.folderName)"
+            case .authorized(let id): key = "auth-\(id.uuidString)|\(item.folderName)"
             case .vault: key = "vault"
             }
             if groups[key] == nil {
@@ -194,7 +231,6 @@ final class VideoLibrary: ObservableObject {
         await MainActor.run { self.refresh() }
     }
 
-    /// 把普通视频（自带或授权文件夹）移入私密文件夹。授权文件夹的源文件保留（只复制）。
     func moveToVault(_ item: VideoItem) throws {
         guard !item.isEncrypted else { return }
         guard let src = sourceURL(for: item) else { throw VaultError.fileNotFound }
@@ -202,7 +238,6 @@ final class VideoLibrary: ObservableObject {
         let enc = try crypto.encrypt(data)
         let target = vaultURL.appendingPathComponent(uniqueName(item.name + ".vvenc"))
         try enc.write(to: target, options: .atomic)
-        // 自带文件夹是"移入"，删除源文件；授权文件夹只读，保留
         if case .own = item.source { try? fm.removeItem(at: src) }
         refresh()
     }
@@ -222,12 +257,8 @@ final class VideoLibrary: ObservableObject {
     // MARK: - 删除
 
     func delete(_ item: VideoItem) {
-        // 授权文件夹为只读，不删除源文件
-        guard case .authorized = item.source else {
-            if let url = sourceURL(for: item) { try? fm.removeItem(at: url) }
-            refresh()
-            return
-        }
+        if case .authorized = item.source { refresh(); return }
+        if let url = sourceURL(for: item) { try? fm.removeItem(at: url) }
         refresh()
     }
 
@@ -238,16 +269,13 @@ final class VideoLibrary: ObservableObject {
         refresh()
     }
 
-    // MARK: - 播放用临时文件
+    // MARK: - 播放
 
     func sourceURL(for item: VideoItem) -> URL? {
         switch item.source {
-        case .own:
-            return videosURL.appendingPathComponent(item.relativePath)
-        case .authorized(let id):
-            return resolvedFolderURLs[id]?.appendingPathComponent(item.relativePath)
-        case .vault:
-            return vaultURL.appendingPathComponent(item.relativePath)
+        case .own: return videosURL.appendingPathComponent(item.relativePath)
+        case .authorized(let id): return resolvedFolderURLs[id]?.appendingPathComponent(item.relativePath)
+        case .vault: return vaultURL.appendingPathComponent(item.relativePath)
         }
     }
 
