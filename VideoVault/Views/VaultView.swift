@@ -16,6 +16,11 @@ struct VaultView: View {
     @State private var showImporter = false
     @State private var playing: VideoItem?
 
+    private func play(_ item: VideoItem) {
+        OrientationControl.prepareForPlayback(landscape: library.isLandscapeVideo(item))
+        playing = item
+    }
+
     var body: some View {
         Group {
             if !crypto.isConfigured {
@@ -145,7 +150,7 @@ struct VaultView: View {
                     GlassCard(padding: 10) {
                         VStack(spacing: 0) {
                             ForEach(library.vaultVideos) { item in
-                                VideoRow(item: item) { playing = item }
+                                VideoRow(item: item) { play(item) }
                                     .contextMenu {
                                         Button { do { try library.moveToPlain(item) } catch { library.errorMessage = error.localizedDescription } } label: {
                                             Label("移出私密文件夹", systemImage: "lock.open")

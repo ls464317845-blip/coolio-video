@@ -2,15 +2,16 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 我的视频：MX Player 风格的单列表递归文件夹浏览器。
+/// 我的视频：MX Player 风格的单列表文件夹浏览器。
 /// - 顶部概览卡（本地媒体库 + 导入视频 / 添加授权文件夹）
-/// - 一个统一列表：根目录默认显示文件夹（本地「我的视频」+ 已授权文件夹）；
-///   点进文件夹后显示其中的子文件夹与视频；有多层子文件夹就一层层进入，直到最里层
-/// - 支持按名称 / 日期 / 大小升序或降序排序（根目录与子文件夹共用同一排序设置）
+/// - 文件夹列表：递归加载所有「含视频」的子文件夹并平铺显示（不再逐层点进去），可排序
+/// - 点进文件夹直接看到该文件夹（含子目录）里的全部视频
+/// - 右下角「继续播放」悬浮按钮：从最近的播放记录继续
 /// - 每次进入页面都会在后台静默递归扫描刷新，内容不变不重绘、不闪烁
 struct VideosView: View {
     @EnvironmentObject private var library: VideoLibrary
     @EnvironmentObject private var crypto: CryptoManager
+    @EnvironmentObject private var progress: PlaybackProgressStore
 
     @AppStorage("vv.sort.field") private var sortFieldRaw = MediaSortField.name.rawValue
     @AppStorage("vv.sort.ascending") private var sortAscending = true
@@ -18,6 +19,7 @@ struct VideosView: View {
     @State private var showImporter = false
     @State private var showFolderPicker = false
     @State private var showPrivate = false
+    @State private var playing: VideoItem?
     @State private var toast: String?
     @State private var logoPressCount = 0
 
@@ -25,8 +27,22 @@ struct VideosView: View {
         MediaSortField(rawValue: sortFieldRaw) ?? .name
     }
 
-    private var sortedRootFolders: [MediaFolder] {
-        sortedFolders(library.rootFolders(), field: sortField, ascending: sortAscending)
+    /// 所有含视频的文件夹（平铺，跨来源）
+    private var sortedAllFolders: [MediaFolder] {
+        sortedFolders(library.allVideoFolders(), field: sortField, ascending: sortAscending)
+    }
+
+    /// 最近一次未看完的播放记录（fraction 0.01~0.99）
+    private var continueItem: VideoItem? {
+        let candidates = progress.records
+            .filter { $0.value.fraction > 0.01 && $0.value.fraction < 0.995 }
+            .sorted { $0.value.updatedAt > $1.value.updatedAt }
+        for (id, _) in candidates {
+            if let item = library.plainVideos.first(where: { $0.id == id }) ?? library.vaultVideos.first(where: { $0.id == id }) {
+                return item
+            }
+        }
+        return nil
     }
 
     private var toastBinding: Binding<Bool> {
@@ -37,33 +53,60 @@ struct VideosView: View {
         Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })
     }
 
+    /// 进入播放前按视频宽高比预锁方向，避免「先竖屏再旋转」的闪跳。
+    private func play(_ item: VideoItem) {
+        OrientationControl.prepareForPlayback(landscape: library.isLandscapeVideo(item))
+        playing = item
+    }
+
     // MARK: - Body
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                headerCard
-                sortStatusRow
-                ForEach(sortedRootFolders) { folder in
-                    rootFolderRow(folder)
+        ZStack(alignment: .bottomTrailing) {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    headerCard
+                    sortStatusRow
+                    ForEach(sortedAllFolders) { folder in
+                        folderRow(folder)
+                    }
+                    if library.plainVideos.isEmpty {
+                        emptyHintCard
+                    }
                 }
-                if library.plainVideos.isEmpty {
-                    emptyHintCard
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 96)
+            }
+            .background {
+                ZStack {
+                    Color(.systemGroupedBackground)
+                    LinearGradient(
+                        colors: [DS.accent.opacity(0.08), Color.clear],
+                        startPoint: .top, endPoint: .center
+                    )
                 }
+                .ignoresSafeArea()
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 36)
-        }
-        .background {
-            ZStack {
-                Color(.systemGroupedBackground)
-                LinearGradient(
-                    colors: [DS.accent.opacity(0.08), Color.clear],
-                    startPoint: .top, endPoint: .center
-                )
+
+            // 继续播放悬浮按钮
+            if let item = continueItem {
+                Button { play(item) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill").font(.system(size: 14, weight: .bold))
+                        Text("继续播放").font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 13)
+                    .background(DS.accent, in: Capsule())
+                    .shadow(color: DS.accent.opacity(0.35), radius: 10, y: 4)
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 20)
+                .padding(.bottom, 24)
+                .transition(.scale.combined(with: .opacity))
             }
-            .ignoresSafeArea()
         }
         .navigationTitle("我的视频")
         .navigationBarTitleDisplayMode(.large)
@@ -72,7 +115,6 @@ struct VideosView: View {
             FolderBrowserView(route: route)
         }
         .onAppear {
-            // 每次进入都触发后台静默扫描：不显示加载态、不阻塞、不重排已有列表
             library.prepareAndScan()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
@@ -104,6 +146,9 @@ struct VideosView: View {
                 showFolderPicker = false
             })
             .ignoresSafeArea()
+        }
+        .fullScreenCover(item: $playing) { item in
+            PlayerScreen(item: item) { playing = nil }
         }
         .alert("提示", isPresented: toastBinding) {
             Button("好", role: .cancel) {}
@@ -178,24 +223,20 @@ struct VideosView: View {
     }
 
     @ViewBuilder
-    private func rootFolderRow(_ folder: MediaFolder) -> some View {
-        if case .authorized(_) = folder.source, let authorized = library.authorizedFolders.first(where: { folder.source == .authorized($0.id) }) {
-            NavigationLink(value: FolderRoute(source: folder.source, path: "", title: folder.name)) {
-                FolderRow(folder: folder)
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
+    private func folderRow(_ folder: MediaFolder) -> some View {
+        NavigationLink(value: FolderRoute(source: folder.source, path: folder.path, title: folder.name)) {
+            FolderRow(folder: folder)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if case .authorized(_) = folder.source,
+               let authorized = library.authorizedFolders.first(where: { folder.source == .authorized($0.id) }) {
                 Button(role: .destructive) {
                     library.removeAuthorizedFolder(authorized)
                 } label: {
                     Label("移除授权文件夹", systemImage: "minus.circle")
                 }
             }
-        } else {
-            NavigationLink(value: FolderRoute(source: folder.source, path: "", title: folder.name)) {
-                FolderRow(folder: folder)
-            }
-            .buttonStyle(.plain)
         }
     }
 
@@ -235,7 +276,7 @@ struct VideosView: View {
     }
 }
 
-// MARK: - 子文件夹页面（递归进入）
+// MARK: - 文件夹内视频列表（含所有子目录，不再逐层点击）
 
 struct FolderBrowserView: View {
     let route: FolderRoute
@@ -258,19 +299,23 @@ struct FolderBrowserView: View {
         Binding(get: { toast != nil }, set: { if !$0 { toast = nil } })
     }
 
-    var body: some View {
-        let data = library.contents(of: route.source, at: route.path)
-        let folders = sortedFolders(data.folders, field: sortField, ascending: sortAscending)
-        let videos = sortedVideos(data.videos, field: sortField, ascending: sortAscending)
+    private var videos: [VideoItem] {
+        sortedVideos(library.videosInFolder(source: route.source, path: route.path), field: sortField, ascending: sortAscending)
+    }
 
+    private func play(_ item: VideoItem) {
+        OrientationControl.prepareForPlayback(landscape: library.isLandscapeVideo(item))
+        playing = item
+    }
+
+    var body: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
-                if folders.isEmpty && videos.isEmpty {
+                if videos.isEmpty {
                     emptyCard
-                }
-                if !folders.isEmpty || !videos.isEmpty {
+                } else {
                     HStack {
-                        Text(folders.isEmpty ? "视频" : (videos.isEmpty ? "文件夹" : "文件夹与视频"))
+                        Text("\(videos.count) 个视频")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -281,15 +326,9 @@ struct FolderBrowserView: View {
                     }
                     .padding(.horizontal, 4)
                     .padding(.bottom, 2)
-                }
-                ForEach(folders) { folder in
-                    NavigationLink(value: FolderRoute(source: folder.source, path: folder.path, title: folder.name)) {
-                        FolderRow(folder: folder)
+                    ForEach(videos) { item in
+                        videoRow(item)
                     }
-                    .buttonStyle(.plain)
-                }
-                ForEach(videos) { item in
-                    videoRow(item)
                 }
             }
             .padding(.horizontal, 16)
@@ -347,7 +386,7 @@ struct FolderBrowserView: View {
     }
 
     private func videoRow(_ item: VideoItem) -> some View {
-        VideoRow(item: item) { playing = item }
+        VideoRow(item: item) { play(item) }
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
             .background {

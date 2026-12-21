@@ -381,6 +381,58 @@ final class VideoLibrary: ObservableObject {
         return list
     }
 
+    /// 平铺所有「含视频」的文件夹（跨来源），不再逐层点击进入。
+    /// 每个含视频的目录生成一条记录，name 为相对路径（根目录用来源名）。
+    func allVideoFolders() -> [MediaFolder] {
+        var result: [MediaFolder] = []
+        var seen = Set<String>()
+        for item in plainVideos {
+            let dir = item.directoryPath
+            let key = item.source.key + "|" + dir
+            if seen.contains(key) { continue }
+            seen.insert(key)
+
+            let all = pool(for: item.source)
+            let members: [VideoItem]
+            if dir.isEmpty {
+                members = all
+            } else {
+                let prefix = dir + "/"
+                members = all.filter { $0.directoryPath == dir || $0.directoryPath.hasPrefix(prefix) }
+            }
+            let displayName: String
+            if dir.isEmpty {
+                switch item.source {
+                case .own: displayName = "我的视频"
+                case .authorized(let id):
+                    displayName = authorizedFolders.first(where: { $0.id == id })?.name ?? "授权文件夹"
+                case .vault: displayName = "私密"
+                }
+            } else {
+                displayName = dir
+            }
+            result.append(MediaFolder(
+                id: key,
+                name: displayName,
+                path: dir,
+                source: item.source,
+                videoCount: members.count,
+                totalSize: members.reduce(Int64(0)) { $0 + $1.size },
+                latestDate: members.map { $0.createdAt }.max() ?? Date(timeIntervalSince1970: 0)
+            ))
+        }
+        return result
+    }
+
+    /// 某个文件夹（含其所有子目录）里的全部视频。
+    func videosInFolder(source: VideoSource, path: String) -> [VideoItem] {
+        let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let all = pool(for: source)
+        if normalized.isEmpty { return all }
+        let prefix = normalized + "/"
+        return all.filter { $0.directoryPath == normalized || $0.directoryPath.hasPrefix(prefix) }
+    }
+
     private func folderSummary(source: VideoSource, at path: String, name: String) -> MediaFolder {
         let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let all = pool(for: source)
@@ -645,6 +697,17 @@ final class VideoLibrary: ObservableObject {
     func removeTemporaryFile(_ url: URL?) {
         guard let url else { return }
         try? fm.removeItem(at: url)
+    }
+
+    /// 预判视频是否横屏：在进入播放页前读取视频轨道的自然尺寸（含旋转变换）。
+    /// iOS 上 AVAsset.naturalSize 不可用，必须用视频轨道的 naturalSize + preferredTransform。
+    func isLandscapeVideo(_ item: VideoItem) -> Bool {
+        guard let url = try? temporaryPlaybackURL(for: item) else { return false }
+        defer { removeTemporaryFile(url) }
+        let asset = AVAsset(url: url)
+        guard let track = asset.tracks(withMediaType: .video).first else { return false }
+        let size = track.naturalSize.applying(track.preferredTransform)
+        return abs(size.width) > abs(size.height)
     }
 
     func clearTemporaryFiles() {

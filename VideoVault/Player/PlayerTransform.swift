@@ -148,6 +148,17 @@ enum OrientationControl {
         }
     }
 
+    /// 进入播放页前按视频宽高比预锁定方向，避免「先竖屏再旋转」的闪跳。
+    /// - Parameter landscape: 视频是否横屏
+    static func prepareForPlayback(landscape: Bool) {
+        lock(landscape ? .landscapeRight : .portrait)
+    }
+
+    /// 当前是否已锁定为横屏（同步读取掩码，不受异步 geometry 更新影响）。
+    static var isLockedLandscape: Bool {
+        currentMask == .landscapeLeft || currentMask == .landscapeRight || currentMask == .landscape
+    }
+
     static func isLandscape() -> Bool {
         switch currentInterfaceOrientation() {
         case .landscapeLeft, .landscapeRight: return true

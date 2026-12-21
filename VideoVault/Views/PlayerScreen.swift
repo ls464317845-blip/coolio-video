@@ -344,13 +344,15 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 控制层隐藏后顶部的精简状态条：进度 + 时间（系统状态栏由 showSystemStatusBar 控制显示）
+    /// 控制层隐藏后：屏幕底部一条极简进度条 + 时间（MX Player 风格，无遮罩面板）。
+    /// 用 maxHeight: .infinity + bottom 让它贴底，而不是停在 ZStack 正中。
     private var miniStatusBar: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
             HStack(spacing: 8) {
                 Text(formatTime(model.currentTime))
                     .font(.caption2.weight(.semibold)).monospacedDigit()
-                    .frame(width: 44, alignment: .leading)
+                    .frame(width: 46, alignment: .leading)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.30))
@@ -361,22 +363,14 @@ struct PlayerScreen: View {
                 .frame(height: 3)
                 Text(formatTime(model.duration))
                     .font(.caption2.weight(.semibold)).monospacedDigit()
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 46, alignment: .trailing)
             }
             .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+            .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background {
-            LinearGradient(
-                colors: [Color.black.opacity(0.62), Color.black.opacity(0.0)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .top)
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private var progressFraction: CGFloat {
@@ -385,32 +379,8 @@ struct PlayerScreen: View {
     }
 
     private var bottomPanel: some View {
-        VStack(spacing: 8) {
-            // MX Player 布局：播放控制（快退 / 播放暂停 / 快进）置于屏幕下方
-            transportControls
-
-            // 进度条：当前时间 + 拖动 + 总时长
-            HStack(spacing: 10) {
-                Text(formatTime(model.currentTime))
-                    .font(.caption2).monospacedDigit()
-                    .frame(width: 46, alignment: .leading)
-                Slider(
-                    value: Binding(
-                        get: { min(max(model.currentTime, 0), max(model.duration, 1)) },
-                        set: { newValue in model.seek(to: newValue) }
-                    ),
-                    in: 0...max(model.duration, 1),
-                    onEditingChanged: { editing in
-                        if !editing { scheduleHideControls() }
-                    }
-                )
-                .tint(DS.accent)
-                Text(formatTime(model.duration))
-                    .font(.caption2).monospacedDigit()
-                    .frame(width: 46, alignment: .trailing)
-            }
-
-            // MX Player 式底部工具栏：全部直接可点，不再藏二级面板
+        VStack(spacing: 6) {
+            // MX Player 式工具栏：功能直接可点，无面板遮罩
             HStack(spacing: 2) {
                 PlayerToolButton(icon: "speedometer", title: "\(formatSpeed(model.speed))x") {
                     showSpeedMenu = true
@@ -434,25 +404,44 @@ struct PlayerScreen: View {
                     resetTransform()
                 }
             }
+
+            // 进度条：当前时间 + 拖动 + 总时长（贴底）
+            HStack(spacing: 10) {
+                Text(formatTime(model.currentTime))
+                    .font(.caption2).monospacedDigit()
+                    .frame(width: 46, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { min(max(model.currentTime, 0), max(model.duration, 1)) },
+                        set: { newValue in model.seek(to: newValue) }
+                    ),
+                    in: 0...max(model.duration, 1),
+                    onEditingChanged: { editing in
+                        if !editing { scheduleHideControls() }
+                    }
+                )
+                .tint(DS.accent)
+                Text(formatTime(model.duration))
+                    .font(.caption2).monospacedDigit()
+                    .frame(width: 46, alignment: .trailing)
+            }
+
+            // MX Player 布局：播放控制（快退 / 播放暂停 / 快进）置于最底部
+            transportControls
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 14)
+        .padding(.top, 26)
+        .padding(.bottom, 10)
+        // MX Player 风格：仅底部细渐变保护文字，画面主体清晰，不用遮罩面板
         .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(Color.black.opacity(0.38))
-            }
+            LinearGradient(
+                colors: [Color.black.opacity(0.0), Color.black.opacity(0.55), Color.black.opacity(0.72)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
     }
 
     private var lockedOverlay: some View {
@@ -616,12 +605,11 @@ struct PlayerScreen: View {
     private func setup() {
         PiPManager.prepareAudioSession()
         IdleTimer.setEnabled(true)   // 播放页保持屏幕常亮
-        let landscape = OrientationControl.isLandscape()
-        isLandscape = landscape
-        OrientationControl.lock(landscape ? .landscapeRight : .portrait)
+        // 方向已在播放入口按视频宽高比预锁定（避免先竖屏再旋转）；此处只同步 UI 状态，不再回锁当前方向
+        isLandscape = OrientationControl.isLockedLandscape
         // 宽高比自动识别：允许覆盖初始方向；手动切换只在当前视频内生效
         didManualOrientation = false
-        didAutoOrient = false
+        didAutoOrient = true
         pip.allowsAutoStartInBackground = settings.autoPiPInBackground
 
         model.progressKey = currentItem.id
