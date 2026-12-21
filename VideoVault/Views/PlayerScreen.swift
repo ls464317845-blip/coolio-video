@@ -49,10 +49,6 @@ struct PlayerScreen: View {
     /// 长按倍速：记录按下前的倍速，松开时恢复
     @State private var speedBeforeLongPress: Double = 1.0
     @State private var isLongPressSpeed = false
-    /// 本次点击由长按触发：避免长按松手后又误切换播放/暂停
-    @State private var didTriggerLongPress = false
-    /// 长按结束后的标志复位 token（避免长按后系统不再补发 tap 导致下次点击被吞）
-    @State private var longPressToken = 0
 
     /// 是否显示系统状态栏：仅在竖屏、设置开启、控制层隐藏且未锁定时显示
     private var showSystemStatusBar: Bool {
@@ -411,7 +407,7 @@ struct PlayerScreen: View {
     }
 
     /// 播放/暂停键：单击切换播放；长按临时倍速并给出明显 UI 反馈。
-    /// 这里刻意不用 Button —— Button 的 tap 手势会抢占长按，导致长按倍速无法触发。
+    /// 手势由 UIKit 触摸层独立处理（定时器判定长按），彻底避免 SwiftUI Tap/LongPress 手势互相抢占。
     private var playPauseButton: some View {
         ZStack {
             Image(systemName: isLongPressSpeed ? "forward.fill" : (model.isPlaying ? "pause.fill" : "play.fill"))
@@ -438,25 +434,21 @@ struct PlayerScreen: View {
         .scaleEffect(isLongPressSpeed ? 1.18 : 1.0)
         .shadow(color: isLongPressSpeed ? DS.accent.opacity(0.6) : .clear, radius: 10)
         .animation(.easeInOut(duration: 0.12), value: isLongPressSpeed)
-        .contentShape(Circle())
         .accessibilityLabel(isLongPressSpeed ? "快播中" : (model.isPlaying ? "暂停" : "播放"))
-        .onTapGesture {
-            if !didTriggerLongPress {
+        .overlay {
+            PlayButtonTouchView {
                 model.togglePlay()
                 scheduleHideControls()
+            } onLongPressStart: {
+                startLongPressSpeed()
+            } onLongPressEnd: {
+                finishLongPressSpeed()
             }
-            didTriggerLongPress = false
         }
-        .onLongPressGesture(minimumDuration: 0.32, maximumDistance: 24, pressing: { pressing in
-            if !pressing { finishLongPressSpeed() }
-        }, perform: {
-            startLongPressSpeed()
-        })
     }
 
-    /// 长按成立：临时以设置倍率播放，并标记本次为长按以免松手误触播放/暂停。
+    /// 长按成立：临时以设置倍率播放。
     private func startLongPressSpeed() {
-        didTriggerLongPress = true
         speedBeforeLongPress = model.speed
         isLongPressSpeed = true
         if !model.isPlaying { model.play() }
@@ -469,21 +461,11 @@ struct PlayerScreen: View {
         guard isLongPressSpeed else { return }
         model.setSpeed(speedBeforeLongPress)
         isLongPressSpeed = false
-        // 长按松手后系统不一定补发 tap；延迟复位标志，既吞掉尾随 tap，又不影响下一次点击
-        let flag = $didTriggerLongPress
-        longPressToken += 1
-        let token = longPressToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard token == longPressToken else { return }
-            flag.wrappedValue = false
-        }
         flashHUD("已恢复 \(formatSpeed(model.speed))x", icon: "speedometer", autoHide: 0.9)
     }
 
     /// 退出/切集时若仍处于长按倍速状态，恢复原速，避免残留 3x。
     private func restoreLongPressSpeed() {
-        longPressToken += 1
-        didTriggerLongPress = false
         if isLongPressSpeed {
             model.setSpeed(speedBeforeLongPress)
             isLongPressSpeed = false
@@ -1023,5 +1005,86 @@ private struct HUDView: View {
         .padding(.vertical, 18)
         .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .foregroundStyle(.white)
+    }
+}
+
+
+// MARK: - 播放/暂停键的 UIKit 触摸层
+
+/// 透明 UIView：用 touches + 定时器判定「单击 / 长按」，不依赖 SwiftUI 手势竞争。
+private struct PlayButtonTouchView: UIViewRepresentable {
+    let onTap: () -> Void
+    let onLongPressStart: () -> Void
+    let onLongPressEnd: () -> Void
+
+    func makeUIView(context: Context) -> PlayButtonTouchUIView {
+        let view = PlayButtonTouchUIView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = true
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayButtonTouchUIView, context: Context) {
+        uiView.onTap = onTap
+        uiView.onLongPressStart = onLongPressStart
+        uiView.onLongPressEnd = onLongPressEnd
+    }
+}
+
+private final class PlayButtonTouchUIView: UIView {
+    var onTap: (() -> Void)?
+    var onLongPressStart: (() -> Void)?
+    var onLongPressEnd: (() -> Void)?
+
+    private var timer: Timer?
+    private var longPressFired = false
+    private var gestureCancelled = false
+    private var startPoint: CGPoint = .zero
+
+    deinit { timer?.invalidate() }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let point = touches.first?.location(in: self) else { return }
+        startPoint = point
+        longPressFired = false
+        gestureCancelled = false
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
+            guard let self, !self.gestureCancelled else { return }
+            self.longPressFired = true
+            self.onLongPressStart?()
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let point = touches.first?.location(in: self) else { return }
+        if !longPressFired && hypot(point.x - startPoint.x, point.y - startPoint.y) > 24 {
+            // 手指明显移动：既不算点击，也不触发长按
+            gestureCancelled = true
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        timer?.invalidate()
+        timer = nil
+        if longPressFired {
+            longPressFired = false
+            onLongPressEnd?()
+        } else if !gestureCancelled {
+            onTap?()
+        }
+        gestureCancelled = false
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        timer?.invalidate()
+        timer = nil
+        if longPressFired {
+            longPressFired = false
+            onLongPressEnd?()
+        }
+        gestureCancelled = false
     }
 }
