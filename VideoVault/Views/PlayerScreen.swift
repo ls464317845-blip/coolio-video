@@ -3,11 +3,12 @@ import AVFoundation
 import Combine
 import UIKit
 
-/// 全屏播放器页面（布局参考 MX Player）。
+/// 全屏播放器页面（参考主流本地播放器的分组思路，但使用自己的玻璃胶囊语言）。
 /// - 顶部：返回、标题/大小、锁定
-/// - 中部：快退 10s、播放/暂停、快进 10s
-/// - 底部玻璃栏：进度条（当前时间 + 拖动 + 总时长），下方一排直接操作按钮：
-///   倍速、选集、画面填充、横屏/竖屏、画中画、复位
+/// - 底部：进度条（当前时间 + 拖动 + 总时长），下方操作区分三组：
+///   横屏 = 左工具胶囊（复位/锁定/选集）｜ 播放集群（快退10 · 播放/暂停 · 快进10）｜ 右工具胶囊（倍速/比例/横竖屏/画中画）
+///   竖屏 = 播放集群居中一行 + 七项工具等分胶囊栏
+/// - 遮罩为整屏铺满的顶/底渐变；隐藏控制层后只在屏幕顶部角落显示剩余/总时长与当前时间。
 /// - 不提供画面旋转；返回只退出播放，不进画中画；播放时回到桌面自动进画中画。
 struct PlayerScreen: View {
     let item: VideoItem
@@ -200,13 +201,34 @@ struct PlayerScreen: View {
         flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: 0.8)
     }
 
-    // MARK: - 控制层（MX Player 布局）
+    // MARK: - 控制层
 
+    /// 控制层 = 整屏铺满的顶/底渐变遮罩 + 安全区内的顶部栏/底部操作区。
+    /// 遮罩单独作为一层并 ignoresSafeArea，避免被刘海 / Home 指示条的安全区裁成中间一块、两边留空。
     private var controlsOverlay: some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer(minLength: 0)
-            bottomPanel
+        ZStack {
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [Color.black.opacity(0.84), Color.black.opacity(0.42), Color.black.opacity(0)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: 140)
+                Spacer(minLength: 0)
+                LinearGradient(
+                    colors: [Color.black.opacity(0), Color.black.opacity(0.54), Color.black.opacity(0.88)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: 204)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                bottomPanel
+            }
         }
     }
 
@@ -242,56 +264,104 @@ struct PlayerScreen: View {
             .accessibilityLabel("锁定控制层")
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.top, 8)
-        .padding(.bottom, 24)
-        .background {
-            LinearGradient(
-                colors: [Color.black.opacity(0.78), Color.black.opacity(0.0)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
+        .padding(.bottom, 20)
+    }
+
+    /// 底部操作区按钮分三组，用玻璃胶囊把「工具」与「播放控制」明确分开：
+    /// - 横屏：左侧工具胶囊（复位 / 锁定 / 选集）｜ 中间播放集群（快退10 · 播放暂停 · 快进10）｜ 右侧工具胶囊（倍速 / 比例 / 横竖屏 / 画中画）
+    /// - 竖屏：播放集群单独居中一行，工具胶囊作为一条等分底部栏
+    private var landscapeToolRow: some View {
+        HStack(spacing: 0) {
+            toolCapsule(leftTools)
+            Spacer(minLength: 8)
+            transportCluster
+            Spacer(minLength: 8)
+            toolCapsule(rightTools)
         }
     }
 
-    /// 屏幕下方操作栏（MX Player 布局，参考用户截图）：
-    /// 左下角 复位+锁定 ｜ 中间 快退/播放暂停(长按倍速)/快进/选集 ｜ 右下角 倍速/比例/横竖屏/画中画
-    private var transportControls: some View {
+    private var portraitToolRow: some View {
+        VStack(spacing: 14) {
+            transportCluster
+            toolCapsule(leftTools + rightTools, expand: true)
+        }
+    }
+
+    /// 工具胶囊：半透明毛玻璃底 + 细描边，与顶部圆形按钮同一套视觉语言。
+    private func toolCapsule(_ tools: [PlayerTool], expand: Bool = false) -> some View {
         HStack(spacing: 0) {
-            // 左下角：复位在锁定左侧
-            CompactToolButton(icon: "arrow.counterclockwise", tint: .white) { resetTransform() }
-            CompactToolButton(icon: model.isLocked ? "lock.fill" : "lock.open", tint: .white) { lockScreen() }
+            ForEach(tools.indices, id: \.self) { index in
+                let tool = tools[index]
+                PlayerToolButton(
+                    icon: tool.icon,
+                    title: tool.title,
+                    tint: tool.tint,
+                    expand: expand,
+                    action: tool.action
+                )
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6) }
+    }
 
-            Spacer(minLength: 2)
+    // MARK: 工具按钮（左侧：画面/会话管理；右侧：播放设置）
 
-            // 中间：快退 / 播放暂停（长按倍速）/ 快进 / 选集（暂停右侧）
-            CompactToolButton(icon: "gobackward.10", tint: .white) {
+    private var leftTools: [PlayerTool] {
+        [
+            PlayerTool(icon: "arrow.counterclockwise", title: "复位") { resetTransform() },
+            PlayerTool(icon: model.isLocked ? "lock.fill" : "lock.open", title: "锁定") { lockScreen() },
+            PlayerTool(icon: "list.bullet", title: "选集") { showEpisodes = true }
+        ]
+    }
+
+    private var rightTools: [PlayerTool] {
+        [
+            PlayerTool(icon: "speedometer", title: "\(formatSpeed(model.speed))x") { showSpeedMenu = true },
+            PlayerTool(icon: currentFill.icon, title: currentFill.shortTitle) { cycleFillMode() },
+            PlayerTool(
+                icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
+                title: isLandscape ? "竖屏" : "横屏"
+            ) { toggleOrientation() },
+            PlayerTool(icon: "pip.enter", title: "画中画", tint: pip.isActive ? DS.accent : .white) {
+                enterPiPManually()
+            }
+        ]
+    }
+
+    /// 中间播放集群：快退 10s · 播放/暂停（长按倍速）· 快进 10s。
+    private var transportCluster: some View {
+        HStack(spacing: 16) {
+            skipButton(icon: "gobackward.10", label: "快退 10 秒") {
                 model.skip(-10)
                 flashHUD("快退 10 秒", icon: "gobackward.10")
                 scheduleHideControls()
             }
             playPauseButton
-            CompactToolButton(icon: "goforward.10", tint: .white) {
+            skipButton(icon: "goforward.10", label: "快进 10 秒") {
                 model.skip(10)
                 flashHUD("快进 10 秒", icon: "goforward.10")
                 scheduleHideControls()
             }
-            CompactToolButton(icon: "list.bullet", tint: .white) { showEpisodes = true }
-
-            Spacer(minLength: 2)
-
-            // 右下角：倍速 / 画面比例 / 横竖屏 / 画中画
-            CompactToolButton(icon: "speedometer", title: formatSpeed(model.speed), tint: .white) { showSpeedMenu = true }
-            CompactToolButton(icon: currentFill.icon, tint: .white) { cycleFillMode() }
-            CompactToolButton(
-                icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
-                tint: .white
-            ) { toggleOrientation() }
-            CompactToolButton(icon: "pip.enter", tint: pip.isActive ? DS.accent : .white) { enterPiPManually() }
         }
-        .foregroundStyle(.white)
-        .padding(.top, 2)
+    }
+
+    private func skipButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(Color.white.opacity(0.10), in: Circle())
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6) }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     /// 播放/暂停键：单击切换播放；长按临时倍速并给出明显 UI 反馈（放大、描边、倍率角标）。
@@ -305,7 +375,7 @@ struct PlayerScreen: View {
         } label: {
             ZStack {
                 Image(systemName: isLongPressSpeed ? "forward.fill" : (model.isPlaying ? "pause.fill" : "play.fill"))
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 24, weight: .bold))
                     .offset(x: (!isLongPressSpeed && !model.isPlaying) ? 2 : 0)
                 // 长按倍率角标
                 if isLongPressSpeed {
@@ -315,14 +385,14 @@ struct PlayerScreen: View {
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
                         .background(DS.accent, in: Capsule())
-                        .offset(x: 16, y: -16)
+                        .offset(x: 19, y: -19)
                 }
             }
-            .frame(width: 46, height: 46)
-            .background(isLongPressSpeed ? DS.accent.opacity(0.35) : Color.white.opacity(0.14), in: Circle())
+            .frame(width: 56, height: 56)
+            .background(isLongPressSpeed ? DS.accent.opacity(0.35) : Color.white.opacity(0.16), in: Circle())
             .overlay {
                 Circle().strokeBorder(
-                    isLongPressSpeed ? DS.accent : Color.white.opacity(0.35),
+                    isLongPressSpeed ? DS.accent : Color.white.opacity(0.4),
                     lineWidth: isLongPressSpeed ? 2.5 : 1
                 )
             }
@@ -365,31 +435,22 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 控制层隐藏后的信息层：左上角「剩余 / 总时长」，右上角显示当前时间。
-    ///  MX Player 打开「显示剩余时间」后，点时间文字可在已播放/剩余间切换；这里固定显示剩余。
+    /// 控制层隐藏后的时间信息层：左上角「-剩余 / 总时长」，右上角当前播放时间。
+    /// 不带任何说明文字，直接贴在屏幕顶部角落（横屏时顶部安全区为 0，文字紧贴顶边）。
     private var hiddenInfoOverlay: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top) {
-                // 左上：剩余时长 / 总时长
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("-\(formatTime(remainingTime)) / \(formatTime(model.duration))")
-                        .font(.subheadline.weight(.semibold)).monospacedDigit()
-                    Text("剩余 / 总时长")
-                        .font(.caption2).opacity(0.75)
-                }
-                Spacer(minLength: 12)
-                // 右上：当前播放时间
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(formatTime(model.currentTime))
-                        .font(.subheadline.weight(.semibold)).monospacedDigit()
-                    Text("当前时间")
-                        .font(.caption2).opacity(0.75)
-                }
+            HStack(alignment: .center, spacing: 12) {
+                Text("-\(formatTime(remainingTime)) / \(formatTime(model.duration))")
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                Text(formatTime(model.currentTime))
+                    .monospacedDigit()
             }
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.8), radius: 4, y: 1)
-            .padding(.horizontal, 16)
-            .padding(.top, showSystemStatusBar ? 44 : 12)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.95))
+            .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -405,12 +466,13 @@ struct PlayerScreen: View {
     }
 
     private var bottomPanel: some View {
-        VStack(spacing: 10) {
-            // 进度条：当前时间 + 拖动 + 总时长（贴底）
+        VStack(spacing: 16) {
+            // 进度条：当前时间 + 拖动 + 总时长
             HStack(spacing: 10) {
                 Text(formatTime(model.currentTime))
-                    .font(.caption2).monospacedDigit()
-                    .frame(width: 46, alignment: .leading)
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .frame(minWidth: 44, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { min(max(model.currentTime, 0), max(model.duration, 1)) },
@@ -423,26 +485,23 @@ struct PlayerScreen: View {
                 )
                 .tint(DS.accent)
                 Text(formatTime(model.duration))
-                    .font(.caption2).monospacedDigit()
-                    .frame(width: 46, alignment: .trailing)
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.78))
+                    .frame(minWidth: 44, alignment: .trailing)
             }
 
-            // 操作栏：复位/锁定（左）｜ 播放控制+选集（中）｜ 倍速/比例/横竖屏/画中画（右）
-            transportControls
+            // 操作区：横屏单行三段式，竖屏上下两行
+            if isLandscape {
+                landscapeToolRow
+            } else {
+                portraitToolRow
+            }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.top, 26)
+        .padding(.horizontal, 18)
+        .padding(.top, 4)
         .padding(.bottom, 10)
-        // MX Player 风格：仅底部细渐变保护文字，画面主体清晰，不用遮罩面板
-        .background {
-            LinearGradient(
-                colors: [Color.black.opacity(0.0), Color.black.opacity(0.55), Color.black.opacity(0.72)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
-        }
     }
 
     private var lockedOverlay: some View {
@@ -808,31 +867,43 @@ struct PlayerScreen: View {
 
 // MARK: - 子组件
 
-/// 紧凑图标按钮： MX Player 底部操作栏使用（可带小标题，如倍速的「2x」）
-private struct CompactToolButton: View {
+/// 底部工具胶囊里的一个按钮描述。
+private struct PlayerTool {
+    let icon: String
+    let title: String
+    var tint: Color = .white
+    let action: () -> Void
+}
+
+/// 播放页工具按钮：图标 + 小字标题，放在玻璃胶囊里；expand=true 时在胶囊内等分占满。
+private struct PlayerToolButton: View {
     let icon: String
     var title: String? = nil
     var tint: Color = .white
+    var expand: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 1) {
+            VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 20, weight: .semibold))
-                    .frame(width: 34, height: 26)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(height: 20)
                 if let title {
                     Text(title)
-                        .font(.system(size: 9, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.6)
+                        .minimumScaleFactor(0.7)
+                        .opacity(0.86)
                 }
             }
-            .frame(minWidth: 34)
             .foregroundStyle(tint)
+            .frame(minWidth: 42, maxWidth: expand ? .infinity : nil)
+            .frame(height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title ?? icon)
     }
 }
 
