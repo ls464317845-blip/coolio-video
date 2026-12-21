@@ -5,6 +5,15 @@ enum VideoSource: Codable, Hashable {
     case own
     case authorized(UUID)
     case vault
+
+    /// 稳定字符串标识，用于列表项 ID / 持久化。
+    var key: String {
+        switch self {
+        case .own: return "own"
+        case .authorized(let id): return "auth-\(id.uuidString)"
+        case .vault: return "vault"
+        }
+    }
 }
 
 /// 一条视频记录。
@@ -17,7 +26,7 @@ struct VideoItem: Identifiable, Hashable, Codable {
     let size: Int64
     let createdAt: Date
     let isEncrypted: Bool
-    let folderName: String        // 所在子文件夹名，用于分组显示
+    let folderName: String        // 所在子文件夹相对路径，兼容旧数据
     let source: VideoSource
 
     var displayName: String { name }
@@ -33,17 +42,70 @@ struct VideoItem: Identifiable, Hashable, Codable {
         }
     }
 
+    /// 所在目录（相对来源根目录，根目录为空字符串）。
+    var directoryPath: String {
+        let dir = (relativePath as NSString).deletingLastPathComponent
+        return dir == "." ? "" : dir
+    }
+
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 }
 
-/// 一个文件夹分组（MX Player 风格：文件夹 -> 视频列表）
+/// 一个文件夹分组（兼容旧接口）
 struct VideoGroup: Identifiable, Hashable {
     let id: String
     let name: String
     let source: VideoSource
     var items: [VideoItem]
+}
+
+/// 文件浏览器里的一个文件夹节点（递归扫描结果聚合而成）。
+struct MediaFolder: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let path: String            // 相对于来源根目录的路径，根目录为 ""
+    let source: VideoSource
+    let videoCount: Int         // 含所有子文件夹的递归数量
+    let totalSize: Int64
+    let latestDate: Date
+
+    var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file)
+    }
+}
+
+/// 递归浏览的导航路由：来源 + 当前相对目录路径 + 标题。
+struct FolderRoute: Hashable {
+    let source: VideoSource
+    let path: String
+    let title: String
+}
+
+/// 文件列表排序字段
+enum MediaSortField: String, CaseIterable, Identifiable {
+    case name
+    case date
+    case size
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .name: return "名称"
+        case .date: return "日期"
+        case .size: return "大小"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .name: return "textformat.abc"
+        case .date: return "calendar"
+        case .size: return "internaldrive"
+        }
+    }
 }
 
 /// 用户授权的文件夹（安全作用域 bookmark 持久化）

@@ -5,20 +5,24 @@ import SwiftUI
 import UIKit
 
 extension Notification.Name {
-    /// 用户点击画中画窗口的「还原」按钮，需要重新打开播放页。
+    /// 用户点击画中画窗口的「还原」按钮，回到播放页（播放页仍在，保持原有画面/音量/亮度/横竖屏状态）。
     static let pipRestoreRequested = Notification.Name("vv.pipRestoreRequested")
 }
 
-/// 画中画管理器（单例，按 Apple 公开 API 实现）。
+/// 画中画管理器（单例，严格按 Apple 公开 API 实现）。
 ///
-/// 关键点（之前无效/退出后断掉的根因）：
-/// 1) 音频会话必须先设为 `.playback` 并激活，Info.plist 打开 `UIBackgroundModes: audio`；
-/// 2) `AVPictureInPictureController(playerLayer:)` 要求 layer 已经在窗口层级中、有非零尺寸、
-///    且关联的 AVPlayer 已有 currentItem —— 所以播放页会轮询这些条件满足后再调用 `attach`；
-/// 3) 退出播放页时播放页视图会被销毁，必须由本单例强引用 layer 和 player，播放器才不会被释放/暂停；
-///    （之前 PlayerScreen.onDisappear 在 PiP 尚未激活时就调用了 model.stop()，导致画中画马上失效）
-/// 4) 用 KVO 观察 `isPictureInPicturePossible`，为 true 才调用 `startPictureInPicture()`，否则按 0.25s 重试；
-/// 5) 控制器 delegate 回调里处理开始/失败/停止，以及「还原播放界面」。
+/// 行为约定：
+/// 1) 播放页点「返回」只退出播放，不会进入画中画；
+/// 2) 播放中回到桌面（App 进入后台）时自动进入画中画：优先依赖 `canStartPictureInPictureAutomaticallyFromInline`，
+///    并在 0.35s 后兜底主动请求一次（后台音频模式处于播放状态，主线程定时器仍会执行）；
+/// 3) 从画中画点「还原」回到播放页时，不重置任何播放器状态，仅保持播放并重新应用缩放/平移/横竖屏；
+/// 4) 用户点画中画窗口的关闭按钮（非还原）时暂停播放。
+///
+/// Apple API 要求（也是此前失效的根因）：
+/// - `AVPictureInPictureController(playerLayer:)` 要求 layer 已在窗口层级、尺寸非零、player 已有 currentItem；
+/// - 音频会话需为 `.playback`，Info.plist 打开 `UIBackgroundModes: audio`；
+/// - 退出播放页后 layer/player 会被销毁，因此由本单例强引用 layer 和 player；
+/// - 用 KVO 观察 `isPictureInPicturePossible` / `isPictureInPictureActive`，possible 为 true 才调用 `startPictureInPicture()`。
 final class PiPManager: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
     static let shared = PiPManager()
 
@@ -26,9 +30,16 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
     @Published private(set) var isPossible = false
     @Published private(set) var isActive = false
 
-    /// 已请求开启但尚未收到 willStart 回调（播放页退出时据此判断不要 stop 播放器）
+    /// 已请求开启但尚未收到 willStart 回调
     private(set) var isStarting = false
     var isActiveOrPending: Bool { isActive || isStarting }
+
+    /// 是否允许切到后台自动进入画中画（设置项）
+    var allowsAutoStartInBackground = true {
+        didSet {
+            controller?.canStartPictureInPictureAutomaticallyFromInline = allowsAutoStartInBackground
+        }
+    }
 
     private var controller: AVPictureInPictureController?
     private var playerLayer: AVPlayerLayer?
@@ -40,6 +51,7 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
     private var restoreRequested = false
     private var pauseIfStartFails = false
     private var startToken = 0
+    private var backgroundToken = 0
 
     private override init() { super.init() }
 
@@ -67,7 +79,8 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
         isSupported = true
         Self.prepareAudioSession()
 
-        if controller != nil, self.playerLayer === playerLayer {
+        if let existing = controller, self.playerLayer === playerLayer, retainedPlayer === playerLayer.player {
+            existing.canStartPictureInPictureAutomaticallyFromInline = allowsAutoStartInBackground
             return
         }
 
@@ -83,7 +96,7 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
             return
         }
         pip.delegate = self
-        pip.canStartPictureInPictureAutomaticallyFromInline = true
+        pip.canStartPictureInPictureAutomaticallyFromInline = allowsAutoStartInBackground
 
         controller = pip
         self.playerLayer = playerLayer
@@ -99,21 +112,47 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
         }
     }
 
+    // MARK: - 切到后台自动进入画中画
+
+    /// 播放页进入后台时调用。
+    /// 系统若已按 `canStartPictureInPictureAutomaticallyFromInline` 自动开启则什么都不做；
+    /// 0.35 秒后仍没开始（且仍在播放）则主动请求一次，失败则暂停播放，避免无画面后台出声。
+    func handleEnterBackground(restoreItem: VideoItem, isPlaying: Bool) {
+        backgroundToken += 1
+        let token = backgroundToken
+        pendingRestoreItem = restoreItem
+        guard isSupported, allowsAutoStartInBackground, isPlaying else { return }
+        pauseIfStartFails = true
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, token == self.backgroundToken else { return }
+            guard self.isSupported, self.allowsAutoStartInBackground else { return }
+            if self.isActive || self.isStarting { return }
+            if let controller = self.controller, controller.isPictureInPictureActive { return }
+            guard let player = self.retainedPlayer, player.timeControlStatus == .playing else { return }
+            self.start(restoreItem: restoreItem, pauseOnFailure: true)
+        }
+    }
+
+    func cancelPendingBackgroundStart() {
+        backgroundToken += 1
+    }
+
     // MARK: - 开启 / 关闭
 
     /// 请求开启画中画。
-    /// - Parameter restoreItem: 从播放页退出时传入；用户在画中画窗口点击「还原」时会重新打开该视频。
-    func start(restoreItem: VideoItem? = nil) {
+    /// - Parameters:
+    ///   - restoreItem: 用于「还原」时关联的视频；播放页本身仍在，仅用于通知。
+    ///   - pauseOnFailure: 启动失败时是否暂停播放（后台自动进入时为 true）。
+    func start(restoreItem: VideoItem? = nil, pauseOnFailure: Bool = false) {
         guard isSupported else { return }
         Self.prepareAudioSession()
-        if let restoreItem {
-            pendingRestoreItem = restoreItem
-            pauseIfStartFails = true
-        }
+        if let restoreItem { pendingRestoreItem = restoreItem }
+        pauseIfStartFails = pauseOnFailure
         startToken += 1
         let token = startToken
         isStarting = true
-        attemptStart(remaining: 16, token: token)
+        attemptStart(remaining: 20, token: token)
     }
 
     private func attemptStart(remaining: Int, token: Int) {
@@ -160,7 +199,9 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
 
     func stop() {
         startToken += 1
+        backgroundToken += 1
         isStarting = false
+        pauseIfStartFails = false
         guard let controller, controller.isPictureInPictureActive else { return }
         controller.stopPictureInPicture()
     }
@@ -186,14 +227,17 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
         DispatchQueue.main.async {
             self.isActive = false
             self.isStarting = false
-            self.retainedPlayer?.pause()
+            self.pauseIfStartFails = false
             let shouldRestore = self.restoreRequested
             let item = self.pendingRestoreItem
             self.restoreRequested = false
             self.pendingRestoreItem = nil
-            self.pauseIfStartFails = false
             if shouldRestore, let item {
+                // 用户点「还原」：保持播放，通知播放页恢复内联画面与设置
                 NotificationCenter.default.post(name: .pipRestoreRequested, object: item)
+            } else {
+                // 用户点关闭：暂停播放（播放页仍在，回到 App 可继续）
+                self.retainedPlayer?.pause()
             }
         }
     }

@@ -3,13 +3,18 @@ import AVFoundation
 import SwiftUI
 
 /// 管理三类文件夹：
-/// - App 自带文件夹：<Documents>/XSPlayer/Videos/（打开 App 即创建，可在「文件」App 中移入视频）
+/// - App 自带文件夹：<Documents>/XSPlayer/Videos/（打开 App 即创建，「文件」App 中可移入视频）
 /// - 用户授权文件夹：通过文件夹选择器授权并持久化 bookmark，重启后仍可访问
-/// - 私密文件夹：<Documents>/XSPlayer/Private/（AES-GCM 加密，.vvenc）
+/// - 私密文件夹：<Documents>/XSPlayer/.Private/（隐藏目录，AES-256-GCM 加密，.vvenc）
 ///
 /// 刷新策略（无感刷新）：
 /// - 扫描放在后台队列执行，主线程只做「差异更新」，内容没变就不发布；
 /// - 每条视频的 id 由来源 + 相对路径稳定生成，列表行身份不变，不闪烁、不重置滚动位置。
+///
+/// 私密性策略（参考 MX Player / VLC 等开源播放器的隐藏加密目录做法）：
+/// - 移入私密文件夹 = 加密写入 .Private 后【删除原明文文件】，删除失败则回滚并报错，绝不留下可播放的明文副本；
+/// - .Private 以点开头，iOS「文件」App 不显示隐藏目录；其中文件均为 .vvenc 密文，无法被识别为视频；
+/// - 播放私密视频产生的临时解密文件在退出播放页 / 切集 / 下次启动时立即删除。
 final class VideoLibrary: ObservableObject {
     static let shared = VideoLibrary()
 
@@ -22,9 +27,11 @@ final class VideoLibrary: ObservableObject {
     private let crypto = CryptoManager.shared
     private let bookmarksKey = "vv.authorizedFolders"
 
-    /// App 自带根目录名（对应「下载/XSPlayer」的语义，见 README 说明）
+    /// App 自带根目录名
     static let rootFolderName = "XSPlayer"
     private static let videoExts: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "wmv", "flv", "webm"]
+    private static let vaultFolderName = ".Private"
+    private static let legacyVaultFolderName = "Private"
 
     private var documentsURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -32,7 +39,9 @@ final class VideoLibrary: ObservableObject {
     /// 媒体根目录：<Documents>/XSPlayer
     var rootURL: URL { documentsURL.appendingPathComponent(Self.rootFolderName, isDirectory: true) }
     var videosURL: URL { rootURL.appendingPathComponent("Videos", isDirectory: true) }
-    var vaultURL: URL { rootURL.appendingPathComponent("Private", isDirectory: true) }
+    /// 私密文件夹：隐藏目录，文件 App 不显示
+    var vaultURL: URL { rootURL.appendingPathComponent(Self.vaultFolderName, isDirectory: true) }
+    private var legacyVaultURL: URL { rootURL.appendingPathComponent(Self.legacyVaultFolderName, isDirectory: true) }
 
     /// 已解析并处于访问状态的授权文件夹 URL（主线程读写）
     private var resolvedFolderURLs: [UUID: URL] = [:]
@@ -44,16 +53,40 @@ final class VideoLibrary: ObservableObject {
 
     private init() {
         prepareFolders()
+        clearTemporaryFiles()
         restoreAuthorizedFolders()
         refresh()
     }
 
-    // MARK: - 文件夹
+    // MARK: - 文件夹准备 / 迁移
 
     private func prepareFolders() {
         for url in [rootURL, videosURL, vaultURL] where !fm.fileExists(atPath: url.path) {
             try? fm.createDirectory(at: url, withIntermediateDirectories: true)
         }
+        migrateLegacyVaultIfNeeded()
+        excludeVaultFromBackup()
+    }
+
+    /// 旧版本私密目录名为 Private（在文件 App 中可见），迁移到隐藏目录 .Private。
+    private func migrateLegacyVaultIfNeeded() {
+        guard fm.fileExists(atPath: legacyVaultURL.path) else { return }
+        if let files = try? fm.contentsOfDirectory(at: legacyVaultURL, includingPropertiesForKeys: nil) {
+            for file in files {
+                let dst = vaultURL.appendingPathComponent(file.lastPathComponent)
+                if !fm.fileExists(atPath: dst.path) {
+                    try? fm.moveItem(at: file, to: dst)
+                }
+            }
+        }
+        try? fm.removeItem(at: legacyVaultURL)
+    }
+
+    private func excludeVaultFromBackup() {
+        var url = vaultURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 
     func prepareAndScan() {
@@ -65,9 +98,16 @@ final class VideoLibrary: ObservableObject {
 
     // MARK: - 授权文件夹（bookmark 持久化）
 
-    /// 由 FolderPicker 选中文件夹后调用：保存 bookmark、立即解析访问、刷新。
+    /// 由 FolderPicker 选中文件夹后调用：只接受文件夹；保存 bookmark、立即解析访问、刷新。
     func authorizeFolder(_ url: URL) {
         let didAccess = url.startAccessingSecurityScopedResource()
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+        let isDirectory = values?.isDirectory ?? url.hasDirectoryPath
+        guard isDirectory else {
+            if didAccess { url.stopAccessingSecurityScopedResource() }
+            errorMessage = VaultError.notFolder.localizedDescription
+            return
+        }
         do {
             let data = try url.bookmarkData(
                 options: [.minimalBookmark],
@@ -101,6 +141,12 @@ final class VideoLibrary: ObservableObject {
         resolvedFolderURLs[folder.id]?.stopAccessingSecurityScopedResource()
         resolvedFolderURLs[folder.id] = nil
         persistBookmarks()
+        if Thread.isMainThread {
+            plainVideos.removeAll {
+                if case .authorized(let id) = $0.source { return id == folder.id }
+                return false
+            }
+        }
         refresh()
     }
 
@@ -205,13 +251,14 @@ final class VideoLibrary: ObservableObject {
     }
 
     private static func itemOrder(_ a: VideoItem, _ b: VideoItem) -> Bool {
-        if a.folderName != b.folderName {
-            return a.folderName.localizedStandardCompare(b.folderName) == .orderedAscending
+        if a.directoryPath != b.directoryPath {
+            return a.directoryPath.localizedStandardCompare(b.directoryPath) == .orderedAscending
         }
         return a.name.localizedStandardCompare(b.name) == .orderedAscending
     }
 
-    /// 递归扫描文件夹（含子目录），保留相对路径；可安全地在后台线程调用。
+    /// 递归扫描文件夹（含任意层子目录），保留相对路径；可安全地在后台线程调用。
+    /// 普通来源只识别视频扩展名；私密来源只识别 .vvenc 密文。
     private static func scanFolder(_ folder: URL, encrypted: Bool, source: VideoSource, folderName: String) -> [VideoItem] {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
@@ -265,6 +312,82 @@ final class VideoLibrary: ObservableObject {
         return items
     }
 
+    // MARK: - 递归文件夹浏览（MX Player 风格）
+
+    private func pool(for source: VideoSource) -> [VideoItem] {
+        switch source {
+        case .own:
+            return plainVideos.filter { if case .own = $0.source { return true } else { return false } }
+        case .authorized(let folderID):
+            return plainVideos.filter {
+                if case .authorized(let id) = $0.source { return id == folderID } else { return false }
+            }
+        case .vault:
+            return vaultVideos
+        }
+    }
+
+    /// 当前目录下的直接视频 + 直接子文件夹（只包含含有视频的文件夹，按递归扫描结果聚合）。
+    func contents(of source: VideoSource, at path: String) -> (folders: [MediaFolder], videos: [VideoItem]) {
+        let all = pool(for: source)
+        let current = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var direct: [VideoItem] = []
+        var childNames = Set<String>()
+        let prefix = current.isEmpty ? "" : current + "/"
+
+        for item in all {
+            let dir = item.directoryPath
+            if dir == current {
+                direct.append(item)
+                continue
+            }
+            guard dir.hasPrefix(prefix) else { continue }
+            let rest = String(dir.dropFirst(prefix.count))
+            guard let first = rest.split(separator: "/").first else { continue }
+            childNames.insert(String(first))
+        }
+
+        let folders = childNames.map { name -> MediaFolder in
+            let childPath = current.isEmpty ? name : current + "/" + name
+            return folderSummary(source: source, at: childPath, name: name)
+        }
+        return (folders: folders, videos: direct)
+    }
+
+    /// 根目录文件夹列表：本地媒体库（我的视频） + 每个授权文件夹。
+    func rootFolders() -> [MediaFolder] {
+        var list: [MediaFolder] = [folderSummary(source: .own, at: "", name: "我的视频")]
+        for folder in authorizedFolders {
+            list.append(folderSummary(source: .authorized(folder.id), at: "", name: folder.name))
+        }
+        return list
+    }
+
+    private func folderSummary(source: VideoSource, at path: String, name: String) -> MediaFolder {
+        let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let all = pool(for: source)
+        let members: [VideoItem]
+        if normalized.isEmpty {
+            members = all
+        } else {
+            let prefix = normalized + "/"
+            members = all.filter {
+                let dir = $0.directoryPath
+                return dir == normalized || dir.hasPrefix(prefix)
+            }
+        }
+        let latest = members.map { $0.createdAt }.max() ?? Date(timeIntervalSince1970: 0)
+        return MediaFolder(
+            id: source.key + "|" + normalized,
+            name: name,
+            path: normalized,
+            source: source,
+            videoCount: members.count,
+            totalSize: members.reduce(Int64(0)) { $0 + $1.size },
+            latestDate: latest
+        )
+    }
+
     // MARK: - 选集 / 分组
 
     /// 选集：与给定视频同文件夹下的其它视频
@@ -280,12 +403,12 @@ final class VideoLibrary: ObservableObject {
                 if case .authorized(let a) = $0.source { return a == id } else { return false }
             }
         }
-        let dir = (item.relativePath as NSString).deletingLastPathComponent
-        let sameDir = pool.filter { (($0.relativePath as NSString).deletingLastPathComponent) == dir }
+        let dir = item.directoryPath
+        let sameDir = pool.filter { $0.directoryPath == dir }
         return sameDir.isEmpty ? pool : sameDir
     }
 
-    /// MX Player 风格分组：文件夹 -> 视频
+    /// 旧版分组接口（保留兼容）
     func groupedVideos(_ items: [VideoItem]) -> [VideoGroup] {
         var groups: [String: VideoGroup] = [:]
         for item in items {
@@ -308,7 +431,7 @@ final class VideoLibrary: ObservableObject {
         }
     }
 
-    // MARK: - 导入 / 移入
+    // MARK: - 导入 / 私密移动
 
     func importVideos(from urls: [URL], toVault: Bool) async {
         let targetFolder = toVault ? vaultURL : videosURL
@@ -339,25 +462,50 @@ final class VideoLibrary: ObservableObject {
         }
     }
 
+    /// 移入私密文件夹：加密写入隐藏目录后【真正删除原位置明文】。
+    /// 删除失败会回滚密文并抛错，保证本地文件夹里不会残留可播放的明文副本。
     func moveToVault(_ item: VideoItem) throws {
         guard !item.isEncrypted else { return }
         guard let src = sourceURL(for: item) else { throw VaultError.fileNotFound }
+        let didAccess = src.startAccessingSecurityScopedResource()
+        defer { if didAccess { src.stopAccessingSecurityScopedResource() } }
+        guard fm.fileExists(atPath: src.path) else { throw VaultError.fileNotFound }
+
         let data = try Data(contentsOf: src)
         let enc = try crypto.encrypt(data)
         let target = vaultURL.appendingPathComponent(Self.uniqueFileName(item.name + ".vvenc", in: vaultURL))
         try enc.write(to: target, options: .atomic)
-        try? fm.removeItem(at: src)
+        do {
+            try fm.removeItem(at: src)
+        } catch {
+            // 回滚：源文件删不掉就不保留密文，避免出现「本地还在」的假私密
+            try? fm.removeItem(at: target)
+            throw VaultError.moveFailed("移入失败：无法从原位置移除视频（\(error.localizedDescription)）")
+        }
+        // 立即从本地列表移除，避免后台扫描完成前出现残留一帧
+        if Thread.isMainThread {
+            plainVideos.removeAll { $0.id == item.id }
+        }
         refresh()
     }
 
     func moveToPlain(_ item: VideoItem) throws {
         guard item.isEncrypted else { return }
         guard let src = sourceURL(for: item) else { throw VaultError.fileNotFound }
+        guard fm.fileExists(atPath: src.path) else { throw VaultError.fileNotFound }
         let enc = try Data(contentsOf: src)
         let plain = try crypto.decrypt(enc)
         let target = videosURL.appendingPathComponent(Self.uniqueFileName(item.name, in: videosURL))
         try plain.write(to: target, options: .atomic)
-        try? fm.removeItem(at: src)
+        do {
+            try fm.removeItem(at: src)
+        } catch {
+            try? fm.removeItem(at: target)
+            throw VaultError.moveFailed("移出失败：无法删除私密文件（\(error.localizedDescription)）")
+        }
+        if Thread.isMainThread {
+            vaultVideos.removeAll { $0.id == item.id }
+        }
         refresh()
     }
 
@@ -365,7 +513,13 @@ final class VideoLibrary: ObservableObject {
 
     func delete(_ item: VideoItem) {
         if let url = sourceURL(for: item) {
+            let didAccess = url.startAccessingSecurityScopedResource()
             try? fm.removeItem(at: url)
+            if didAccess { url.stopAccessingSecurityScopedResource() }
+        }
+        if Thread.isMainThread {
+            plainVideos.removeAll { $0.id == item.id }
+            vaultVideos.removeAll { $0.id == item.id }
         }
         refresh()
     }
@@ -374,6 +528,9 @@ final class VideoLibrary: ObservableObject {
         let folder = inVault ? vaultURL : videosURL
         guard let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
         for url in files { try? fm.removeItem(at: url) }
+        if Thread.isMainThread {
+            if inVault { vaultVideos = [] } else { plainVideos = [] }
+        }
         refresh()
     }
 
@@ -390,6 +547,7 @@ final class VideoLibrary: ObservableObject {
         }
     }
 
+    /// 生成可播放的临时 URL；私密视频会解密到临时目录，播放页退出时必须调用 removeTemporaryFile 删除。
     func temporaryPlaybackURL(for item: VideoItem) throws -> URL {
         guard let src = sourceURL(for: item) else { throw VaultError.fileNotFound }
         let didAccess = src.startAccessingSecurityScopedResource()
@@ -402,6 +560,11 @@ final class VideoLibrary: ObservableObject {
         let tmp = fm.temporaryDirectory.appendingPathComponent(tmpName)
         try output.write(to: tmp, options: .atomic)
         return tmp
+    }
+
+    func removeTemporaryFile(_ url: URL?) {
+        guard let url else { return }
+        try? fm.removeItem(at: url)
     }
 
     func clearTemporaryFiles() {

@@ -99,7 +99,7 @@ struct SettingsView: View {
 
             // MARK: 播放与进度
             Section {
-                Toggle("返回时开启画中画", isOn: $settings.pipOnExit)
+                Toggle("切到后台自动画中画", isOn: $settings.autoPiPInBackground)
                 Toggle("自动隐藏控制层", isOn: $settings.autoHideControls)
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("循环播放", isOn: $settings.loopPlayback)
@@ -119,7 +119,7 @@ struct SettingsView: View {
             } header: {
                 Text("播放与进度")
             } footer: {
-                Text("播放页手势默认生效：左侧上下调亮度、右侧上下调音量、左右横滑调进度、双指缩放/移动画面、双击播放暂停。")
+                Text("播放时回到桌面会自动进入画中画；点播放页返回只会退出播放。从画中画还原回播放页会保持缩放、平移、亮度、音量与横竖屏。手势默认生效：左侧上下调亮度、右侧上下调音量、左右横滑调进度、双指缩放/移动画面、双击播放暂停。")
             }
 
             // MARK: 关于
@@ -127,7 +127,7 @@ struct SettingsView: View {
                 HStack {
                     Text("版本")
                     Spacer()
-                    Text("1.3").foregroundStyle(.secondary)
+                    Text("1.4").foregroundStyle(.secondary)
                 }
                 HStack {
                     Text("加密")
@@ -144,10 +144,13 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { crypto.refresh() }
         .sheet(isPresented: $showFolderPicker) {
-            FolderPicker { url in
+            FolderPicker(onPick: { url in
                 library.authorizeFolder(url)
                 showFolderPicker = false
-            }
+            }, onReject: { reason in
+                message = reason
+                showFolderPicker = false
+            })
             .ignoresSafeArea()
         }
         .alert("提示", isPresented: alertBinding) {

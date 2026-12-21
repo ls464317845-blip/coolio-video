@@ -1,7 +1,18 @@
 import SwiftUI
+import UIKit
+
+/// 支持按页面锁定屏幕方向：播放页切换横/竖屏时由 OrientationControl 更新掩码，
+/// AppDelegate 返回当前掩码，旋转后不会被设备方向立刻改回去。
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        OrientationControl.currentMask
+    }
+}
 
 @main
 struct VideoVaultApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var theme = ThemeManager()
     @StateObject private var settings = AppSettings()
     @StateObject private var crypto = CryptoManager.shared

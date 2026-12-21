@@ -2,7 +2,8 @@ import Foundation
 import AVFoundation
 import UIKit
 
-/// 画面控制：旋转角度、填充模式、缩放、双指平移偏移，按视频（稳定 ID）持久化。
+/// 画面控制：填充模式、双指缩放、双指平移偏移，按视频（稳定 ID）持久化。
+/// 注意：播放页不提供「旋转画面」，只保留横屏 / 竖屏切换；缩放与平移从画中画返回后保持不变。
 enum PlayerTransform {
     // MARK: 画面填充模式
 
@@ -58,7 +59,6 @@ enum PlayerTransform {
     // MARK: 状态
 
     struct State: Codable, Equatable {
-        var rotation: Int = 0                       // 0/90/180/270
         var fillMode: String = FillMode.aspect.rawValue
         var zoom: CGFloat = 1.0                     // 双指缩放 0.5x ~ 5x
         var offsetX: CGFloat = 0                    // 双指移动后的画布偏移
@@ -67,12 +67,11 @@ enum PlayerTransform {
         init() {}
 
         private enum CodingKeys: String, CodingKey {
-            case rotation, fillMode, zoom, offsetX, offsetY
+            case fillMode, zoom, offsetX, offsetY
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            rotation = try container.decodeIfPresent(Int.self, forKey: .rotation) ?? 0
             fillMode = try container.decodeIfPresent(String.self, forKey: .fillMode) ?? FillMode.aspect.rawValue
             zoom = try container.decodeIfPresent(CGFloat.self, forKey: .zoom) ?? 1.0
             offsetX = try container.decodeIfPresent(CGFloat.self, forKey: .offsetX) ?? 0
@@ -87,7 +86,7 @@ enum PlayerTransform {
 
     // MARK: 持久化
 
-    static func key(for id: String) -> String { "vv.transform.v2.\(id)" }
+    static func key(for id: String) -> String { "vv.transform.v3.\(id)" }
 
     static func load(for id: String) -> State {
         guard let data = UserDefaults.standard.data(forKey: key(for: id)),
@@ -102,31 +101,20 @@ enum PlayerTransform {
 
     // MARK: 应用到 AVPlayerLayer
 
-    /// 把旋转 / 填充模式 / 缩放 / 平移一次性应用到 layer。
-    /// - 90°/270° 时交换 layer bounds，让「自适应 / 裁剪」按旋转后的画面尺寸计算，画面不会突然变小；
-    /// - 旋转/缩放围绕中心，offset 在屏幕坐标系里平移整幅画面。
+    /// 把填充模式 / 缩放 / 平移一次性应用到 layer（围绕中心缩放，偏移在屏幕坐标系平移整幅画面）。
     static func apply(_ state: State, to layer: AVPlayerLayer, in bounds: CGRect) {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let fill = state.fill
-        layer.videoGravity = fill.gravity
-
-        let normalized = ((state.rotation % 360) + 360) % 360
-        let swapped = normalized == 90 || normalized == 270
-        let targetSize = swapped
-            ? CGSize(width: bounds.height, height: bounds.width)
-            : bounds.size
+        layer.videoGravity = state.fill.gravity
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if layer.bounds.size != targetSize {
-            layer.bounds = CGRect(origin: .zero, size: targetSize)
+        let targetBounds = CGRect(origin: .zero, size: bounds.size)
+        if layer.bounds != targetBounds {
+            layer.bounds = targetBounds
         }
         layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
 
         var transform = CGAffineTransform(translationX: state.offsetX, y: state.offsetY)
-        if normalized != 0 {
-            transform = transform.rotated(by: CGFloat(normalized) * .pi / 180)
-        }
         if state.zoom != 1 {
             transform = transform.scaledBy(x: state.zoom, y: state.zoom)
         }
@@ -135,26 +123,50 @@ enum PlayerTransform {
     }
 }
 
-/// 屏幕方向控制（公开 API：UIWindowScene.requestGeometryUpdate，iOS 16+）。
+/// 屏幕方向控制（公开 API：UIApplicationDelegate 的 supportedInterfaceOrientationsFor + UIWindowScene.requestGeometryUpdate）。
+/// - 播放页只做「竖屏 / 横屏」切换，不提供画面旋转；
+/// - 锁定掩码保存在 currentMask，AppDelegate 返回它，保证旋转后不会被设备方向立刻改回去。
 enum OrientationControl {
+    static private(set) var currentMask: UIInterfaceOrientationMask = .portrait
+
     static func lock(_ orientation: UIInterfaceOrientation) {
-        DispatchQueue.main.async {
-            guard let scene = activeScene() else { return }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask(for: orientation)))
-        }
+        let mask = mask(for: orientation)
+        currentMask = mask
+        applyGeometry(mask)
     }
 
     static func unlockAll() {
+        currentMask = .allButUpsideDown
+        applyGeometry(.allButUpsideDown)
+    }
+
+    private static func applyGeometry(_ mask: UIInterfaceOrientationMask) {
         DispatchQueue.main.async {
             guard let scene = activeScene() else { return }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .all))
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         }
     }
 
     static func isLandscape() -> Bool {
-        guard let scene = activeScene() else { return false }
-        let o = scene.interfaceOrientation
-        return o == .landscapeLeft || o == .landscapeRight
+        switch currentInterfaceOrientation() {
+        case .landscapeLeft, .landscapeRight: return true
+        default: return false
+        }
+    }
+
+    static func currentInterfaceOrientation() -> UIInterfaceOrientation {
+        activeScene()?.interfaceOrientation ?? .portrait
+    }
+
+    /// 按当前界面方向重新锁定（保持横竖屏状态，不翻转左右）。
+    static func relockCurrent() {
+        let orientation = currentInterfaceOrientation()
+        switch orientation {
+        case .landscapeLeft: lock(.landscapeLeft)
+        case .landscapeRight: lock(.landscapeRight)
+        default: lock(.portrait)
+        }
     }
 
     private static func activeScene() -> UIWindowScene? {
@@ -168,7 +180,7 @@ enum OrientationControl {
         case .portraitUpsideDown: return .portraitUpsideDown
         case .landscapeLeft: return .landscapeLeft
         case .landscapeRight: return .landscapeRight
-        default: return .all
+        default: return .portrait
         }
     }
 }

@@ -3,9 +3,12 @@ import AVFoundation
 import Combine
 import UIKit
 
-/// 全屏播放器页面。
-/// 布局参考 VLC / Infuse / nPlayer：顶部返回+标题+锁定；中间跳过/播放；底部玻璃面板直接放置
-/// 进度条、倍速、选集、画面填充、旋转、横竖屏切换、画中画、复位画面，以及手势提示。
+/// 全屏播放器页面（布局参考 MX Player）。
+/// - 顶部：返回、标题/大小、锁定
+/// - 中部：快退 10s、播放/暂停、快进 10s
+/// - 底部玻璃栏：进度条（当前时间 + 拖动 + 总时长），下方一排直接操作按钮：
+///   倍速、选集、画面填充、横屏/竖屏、画中画、复位
+/// - 不提供画面旋转；返回只退出播放，不进画中画；播放时回到桌面自动进画中画。
 struct PlayerScreen: View {
     let item: VideoItem
     let onExit: () -> Void
@@ -36,6 +39,7 @@ struct PlayerScreen: View {
     @State private var showEpisodes = false
     @State private var isLandscape = false
     @State private var lastSavedTime: Double = -100
+    @State private var tempURL: URL?
 
     init(item: VideoItem, onExit: @escaping () -> Void) {
         self.item = item
@@ -91,12 +95,13 @@ struct PlayerScreen: View {
         .onAppear(perform: setup)
         .onDisappear(perform: cleanup)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background || phase == .inactive {
-                saveProgressNow()
-            }
+            handleScenePhase(phase)
         }
         .onReceive(model.$currentTime) { time in
             handleTick(time)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pipRestoreRequested)) { _ in
+            restoreAfterPiP()
         }
         .sheet(isPresented: $showSpeedMenu) { speedSheet }
         .sheet(isPresented: $showEpisodes) {
@@ -106,7 +111,7 @@ struct PlayerScreen: View {
         }
     }
 
-    // MARK: - 手势处理
+    // MARK: - 手势处理（单指：点击/双击/亮度/音量/进度；双指：缩放+平移）
 
     private func baseline(for axis: PanAxis) -> CGFloat {
         switch axis {
@@ -162,7 +167,7 @@ struct PlayerScreen: View {
     }
 
     private func endTwoFinger() {
-        PlayerTransform.save(transformState, for: currentItem.id)
+        saveTransform()
         flashHUD("缩放 \(formatZoom(transformState.zoom))x", icon: "arrow.up.left.and.arrow.down.right", progress: nil, autoHide: 1.0)
         scheduleHideControls()
     }
@@ -173,7 +178,7 @@ struct PlayerScreen: View {
         flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: 0.8)
     }
 
-    // MARK: - 控制层（直接可操作）
+    // MARK: - 控制层（MX Player 布局）
 
     private var controlsOverlay: some View {
         VStack(spacing: 0) {
@@ -186,80 +191,97 @@ struct PlayerScreen: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Button { exitPlayer() } label: {
                 Image(systemName: "chevron.left")
-                    .font(.title3.weight(.semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6) }
             }
+            .accessibilityLabel("返回")
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(currentItem.displayName)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text("\(formatTime(model.currentTime)) / \(formatTime(model.duration))")
+                Text(currentItem.isEncrypted ? "私密视频 · \(formatTime(model.duration))" : "\(currentItem.formattedSize) · \(formatTime(model.duration))")
                     .font(.caption2)
                     .monospacedDigit()
-                    .opacity(0.8)
+                    .opacity(0.78)
+                    .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    model.isLocked = true
-                    model.showControls = false
-                }
-            } label: {
+            Button { lockScreen() } label: {
                 Image(systemName: "lock.open")
-                    .font(.body.weight(.semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6) }
             }
+            .accessibilityLabel("锁定控制层")
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.top, 8)
-        .padding(.bottom, 28)
+        .padding(.bottom, 24)
         .background {
             LinearGradient(
-                colors: [Color.black.opacity(0.72), Color.black.opacity(0.0)],
+                colors: [Color.black.opacity(0.78), Color.black.opacity(0.0)],
                 startPoint: .top, endPoint: .bottom
             )
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
         }
     }
 
     private var centerControls: some View {
-        HStack(spacing: 46) {
+        HStack(spacing: 34) {
             Button {
                 model.skip(-10)
                 flashHUD("快退 10 秒", icon: "gobackward.10")
                 scheduleHideControls()
             } label: {
-                Image(systemName: "gobackward.10").font(.system(size: 30, weight: .semibold))
+                Image(systemName: "gobackward.10")
+                    .font(.system(size: 26, weight: .semibold))
+                    .frame(width: 56, height: 56)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
             }
             Button {
                 model.togglePlay()
                 scheduleHideControls()
             } label: {
-                Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 68))
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 30, weight: .bold))
+                    .offset(x: model.isPlaying ? 0 : 2)
+                    .frame(width: 78, height: 78)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8) }
             }
             Button {
                 model.skip(10)
                 flashHUD("快进 10 秒", icon: "goforward.10")
                 scheduleHideControls()
             } label: {
-                Image(systemName: "goforward.10").font(.system(size: 30, weight: .semibold))
+                Image(systemName: "goforward.10")
+                    .font(.system(size: 26, weight: .semibold))
+                    .frame(width: 56, height: 56)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
             }
         }
         .foregroundStyle(.white)
-        .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+        .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
     }
 
     private var bottomPanel: some View {
-        VStack(spacing: 10) {
-            // 进度条
-            HStack(spacing: 8) {
+        VStack(spacing: 4) {
+            // 进度条：当前时间 + 拖动 + 总时长
+            HStack(spacing: 10) {
                 Text(formatTime(model.currentTime))
                     .font(.caption2).monospacedDigit()
-                    .frame(width: 42, alignment: .leading)
+                    .frame(width: 46, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { min(max(model.currentTime, 0), max(model.duration, 1)) },
@@ -273,50 +295,38 @@ struct PlayerScreen: View {
                 .tint(DS.accent)
                 Text(formatTime(model.duration))
                     .font(.caption2).monospacedDigit()
-                    .frame(width: 42, alignment: .trailing)
+                    .frame(width: 46, alignment: .trailing)
             }
 
-            // 播放页直接操作的功能按钮
-            HStack(spacing: 4) {
+            // MX Player 式底部工具栏：全部直接可点，不再藏二级面板
+            HStack(spacing: 2) {
                 PlayerToolButton(icon: "speedometer", title: "\(formatSpeed(model.speed))x") {
                     showSpeedMenu = true
                 }
                 PlayerToolButton(icon: "list.bullet", title: "选集") {
                     showEpisodes = true
                 }
-                PlayerToolButton(icon: currentFill.icon, title: "画面·\(currentFill.shortTitle)") {
+                PlayerToolButton(icon: currentFill.icon, title: currentFill.shortTitle) {
                     cycleFillMode()
                 }
-                PlayerToolButton(icon: "rotate.right", title: "旋转") {
-                    rotateClockwise()
-                }
-                PlayerToolButton(icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
-                                 title: isLandscape ? "竖屏" : "横屏") {
+                PlayerToolButton(
+                    icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
+                    title: isLandscape ? "竖屏" : "横屏"
+                ) {
                     toggleOrientation()
                 }
-                PlayerToolButton(icon: "pip.enter", title: "画中画", highlighted: pip.isActive) {
-                    startPiP()
+                PlayerToolButton(icon: "pip.enter", title: pip.isActive ? "画中画中" : "画中画", highlighted: pip.isActive) {
+                    enterPiPManually()
                 }
-            }
-
-            HStack(spacing: 14) {
-                Button {
+                PlayerToolButton(icon: "arrow.counterclockwise", title: "复位") {
                     resetTransform()
-                } label: {
-                    Label("复位画面", systemImage: "arrow.counterclockwise")
                 }
-                Spacer(minLength: 4)
-                Text("双指缩放/移动 · 左右滑进度 · 左亮度 · 右音量")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
             }
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.78))
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -347,7 +357,7 @@ struct PlayerScreen: View {
                     .font(.title2)
                     .foregroundStyle(.white)
                     .padding(16)
-                    .background(Color.black.opacity(0.5), in: Circle())
+                    .background(.ultraThinMaterial, in: Circle())
                     .overlay {
                         Circle().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.5)
                     }
@@ -358,48 +368,41 @@ struct PlayerScreen: View {
 
     // MARK: - 播放页按钮动作
 
+    private func lockScreen() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            model.isLocked = true
+            model.showControls = false
+        }
+    }
+
     private func cycleFillMode() {
         let next = currentFill.next
         transformState.fill = next
-        PlayerTransform.save(transformState, for: currentItem.id)
+        surface.view?.apply(transformState)
+        saveTransform()
         flashHUD("画面：\(next.title)", icon: next.icon)
         scheduleHideControls()
     }
 
-    private func rotateClockwise() {
-        let next = (transformState.rotation + 90) % 360
-        transformState.rotation = next
-        // 旋转后复位平移，避免画面移出屏幕
-        transformState.offsetX = 0
-        transformState.offsetY = 0
-        PlayerTransform.save(transformState, for: currentItem.id)
-        flashHUD("旋转 \(next)°", icon: "rotate.right")
-        scheduleHideControls()
-    }
-
+    /// 仅横屏 / 竖屏切换（不提供画面旋转）。
     private func toggleOrientation() {
-        transformState.offsetX = 0
-        transformState.offsetY = 0
-        if isLandscape {
-            OrientationControl.lock(.portrait)
-            isLandscape = false
-            flashHUD("竖屏", icon: "rectangle.portrait.rotate")
-        } else {
-            OrientationControl.lock(.landscapeRight)
-            isLandscape = true
-            flashHUD("横屏", icon: "rectangle.landscape.rotate")
-        }
+        let target: UIInterfaceOrientation = isLandscape ? .portrait : .landscapeRight
+        OrientationControl.lock(target)
+        isLandscape = (target != .portrait)
+        flashHUD(isLandscape ? "横屏" : "竖屏",
+                 icon: isLandscape ? "rectangle.landscape.rotate" : "rectangle.portrait.rotate")
         scheduleHideControls()
     }
 
     private func resetTransform() {
         transformState = PlayerTransform.State()
-        PlayerTransform.save(transformState, for: currentItem.id)
+        surface.view?.apply(transformState)
+        saveTransform()
         flashHUD("画面已复位", icon: "arrow.counterclockwise")
         scheduleHideControls()
     }
 
-    private func startPiP() {
+    private func enterPiPManually() {
         guard pip.isSupported else {
             flashHUD("此设备不支持画中画", icon: "pip.exit")
             return
@@ -408,8 +411,9 @@ struct PlayerScreen: View {
             flashHUD("画中画已开启", icon: "pip.enter")
             return
         }
-        pip.start()
-        flashHUD("正在开启画中画…", icon: "pip.enter")
+        ensurePiPAttached()
+        pip.start(restoreItem: currentItem, pauseOnFailure: false)
+        flashHUD("正在进入画中画…", icon: "pip.enter")
         scheduleHideControls()
     }
 
@@ -431,6 +435,10 @@ struct PlayerScreen: View {
             progress.update(id: currentItem.id, time: t, duration: d)
             lastSavedTime = t
         }
+    }
+
+    private func saveTransform() {
+        PlayerTransform.save(transformState, for: currentItem.id)
     }
 
     // MARK: - HUD / 控制层自动隐藏
@@ -476,33 +484,47 @@ struct PlayerScreen: View {
         }
     }
 
-    // MARK: - 生命周期
+    // MARK: - 生命周期 / 画中画
 
     private func setup() {
         PiPManager.prepareAudioSession()
         IdleTimer.setEnabled(true)   // 播放页保持屏幕常亮
-        isLandscape = OrientationControl.isLandscape()
+        let landscape = OrientationControl.isLandscape()
+        isLandscape = landscape
+        OrientationControl.lock(landscape ? .landscapeRight : .portrait)
+        pip.allowsAutoStartInBackground = settings.autoPiPInBackground
+
         model.progressKey = currentItem.id
         model.loopEnabled = settings.loopPlayback
         model.onReachedEnd = { [weak modelRef = model] in
             guard let modelRef else { return }
             PlaybackProgressStore.shared.remove(id: modelRef.progressKey)
         }
+        loadPlayback(for: currentItem, resumeFromSaved: true, autoPlay: true)
+        startPiPAttachPolling(attempts: 30)
+        scheduleHideControls()
+    }
+
+    private func loadPlayback(for item: VideoItem, resumeFromSaved: Bool, autoPlay: Bool, hudMessage: String? = nil) {
         do {
-            let url = try library.temporaryPlaybackURL(for: currentItem)
+            let url = try library.temporaryPlaybackURL(for: item)
+            let old = tempURL
+            tempURL = url
+            if let old, old != url { library.removeTemporaryFile(old) }
             model.load(url: url)
             model.setSpeed(settings.defaultSpeed)
-            if settings.rememberProgress {
-                let saved = progress.time(for: currentItem.id)
+            if resumeFromSaved, settings.rememberProgress {
+                let saved = progress.time(for: item.id)
                 if saved > 1 { model.seek(to: saved) }
             }
-            model.play()
+            if autoPlay { model.play() }
             lastSavedTime = -100
+            if let hudMessage {
+                flashHUD(hudMessage, icon: "play.fill", autoHide: 1.5)
+            }
         } catch {
             flashHUD("打开失败：\(error.localizedDescription)", icon: "exclamationmark.triangle.fill", autoHide: 3.0)
         }
-        startPiPAttachPolling(attempts: 30)
-        scheduleHideControls()
     }
 
     /// 轮询等待 layer 入窗 + 尺寸就绪 + player 已有 item，再创建画中画控制器。
@@ -529,55 +551,88 @@ struct PlayerScreen: View {
         }
     }
 
+    private func ensurePiPAttached() {
+        guard let view = surface.view,
+              view.window != nil,
+              view.bounds.width > 1, view.bounds.height > 1,
+              let player = view.playerLayer.player,
+              player.currentItem != nil else { return }
+        pip.attach(playerLayer: view.playerLayer)
+    }
+
+    private func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            saveProgressNow()
+            saveTransform()
+            if settings.autoPiPInBackground, pip.isSupported, model.isPlaying {
+                // 回到桌面自动进入画中画；系统自动开启优先，0.35s 后未开启则主动请求
+                ensurePiPAttached()
+                pip.handleEnterBackground(restoreItem: currentItem, isPlaying: true)
+            } else if !pip.isActiveOrPending {
+                // 未开启自动画中画或已暂停：切后台直接暂停，避免无画面后台出声
+                model.pause()
+            }
+        case .active:
+            restoreAfterPiP()
+        case .inactive:
+            saveProgressNow()
+        @unknown default:
+            break
+        }
+    }
+
+    private func restoreAfterPiP() {
+        // 从画中画 / 后台回到播放页：保持缩放、双指偏移、画面填充、亮度、音量、横竖屏与播放位置。
+        OrientationControl.relockCurrent()
+        isLandscape = OrientationControl.isLandscape()
+        let restored = PlayerTransform.load(for: currentItem.id)
+        transformState = restored
+        interactionStart = restored
+        surface.view?.apply(restored)
+        PiPManager.prepareAudioSession()
+        IdleTimer.setEnabled(true)
+        if model.showControls { scheduleHideControls() }
+    }
+
     private func cleanup() {
+        pip.cancelPendingBackgroundStart()
         pipToken += 1
         hideToken += 1
         hudToken += 1
         saveProgressNow()
-        if !pip.isActiveOrPending {
+        saveTransform()
+        if scenePhase != .background, !pip.isActiveOrPending {
             model.stop()
+            library.removeTemporaryFile(tempURL)
+            tempURL = nil
         }
         IdleTimer.setEnabled(false)   // 离开播放页恢复自动锁屏
     }
 
+    /// 返回：只保存进度并退出播放，不进入画中画。
     private func exitPlayer() {
         saveProgressNow()
-        if settings.pipOnExit && pip.isSupported {
-            if let view = surface.view,
-               view.window != nil,
-               view.bounds.width > 1,
-               let player = view.playerLayer.player,
-               player.currentItem != nil {
-                pip.attach(playerLayer: view.playerLayer)
-            }
-            pip.start(restoreItem: currentItem)
-        } else {
-            model.stop()
-        }
+        saveTransform()
+        pip.stop()
+        model.stop()
+        library.removeTemporaryFile(tempURL)
+        tempURL = nil
+        OrientationControl.lock(.portrait)
+        IdleTimer.setEnabled(false)
         onExit()
         dismiss()
     }
 
     private func switchEpisode(to newItem: VideoItem) {
         saveProgressNow()
+        saveTransform()
         currentItem = newItem
-        transformState = PlayerTransform.load(for: newItem.id)
-        interactionStart = transformState
+        let restored = PlayerTransform.load(for: newItem.id)
+        transformState = restored
+        interactionStart = restored
         model.progressKey = newItem.id
-        lastSavedTime = -100
-        do {
-            let url = try library.temporaryPlaybackURL(for: newItem)
-            model.load(url: url)
-            model.setSpeed(settings.defaultSpeed)
-            if settings.rememberProgress {
-                let saved = progress.time(for: newItem.id)
-                if saved > 1 { model.seek(to: saved) }
-            }
-            model.play()
-            flashHUD("正在播放：\(newItem.displayName)", icon: "play.fill", autoHide: 1.5)
-        } catch {
-            flashHUD("切换失败：\(error.localizedDescription)", icon: "exclamationmark.triangle.fill", autoHide: 2.5)
-        }
+        loadPlayback(for: newItem, resumeFromSaved: true, autoPlay: true, hudMessage: "正在播放：\(newItem.displayName)")
     }
 
     // MARK: - 倍速面板
@@ -613,13 +668,7 @@ struct PlayerScreen: View {
     // MARK: - 格式化
 
     private func formatTime(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "00:00" }
-        let total = Int(seconds)
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
-        return String(format: "%02d:%02d", m, s)
+        formatClock(seconds)
     }
 
     private func formatSpeed(_ value: Double) -> String {
@@ -656,7 +705,7 @@ private struct PlayerToolButton: View {
                 Text(title)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                    .minimumScaleFactor(0.6)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)

@@ -2,39 +2,31 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 我的视频：App 自带文件夹 + 授权文件夹。
-/// 布局参考 VLC / Infuse / MX Player 等成熟开源播放器：
-/// 顶部概览卡片（导入/添加文件夹）→ 继续观看 → 文件夹横条 → 按文件夹分组的视频列表。
-/// 每次进入页面都会在后台静默扫描刷新，列表按稳定 ID 做差异更新，全程无感。
+/// 我的视频：MX Player 风格的单列表递归文件夹浏览器。
+/// - 顶部概览卡（本地媒体库 + 导入视频 / 添加授权文件夹）
+/// - 一个统一列表：根目录默认显示文件夹（本地「我的视频」+ 已授权文件夹）；
+///   点进文件夹后显示其中的子文件夹与视频；有多层子文件夹就一层层进入，直到最里层
+/// - 支持按名称 / 日期 / 大小升序或降序排序（根目录与子文件夹共用同一排序设置）
+/// - 每次进入页面都会在后台静默递归扫描刷新，内容不变不重绘、不闪烁
 struct VideosView: View {
     @EnvironmentObject private var library: VideoLibrary
     @EnvironmentObject private var crypto: CryptoManager
-    @EnvironmentObject private var progress: PlaybackProgressStore
+
+    @AppStorage("vv.sort.field") private var sortFieldRaw = MediaSortField.name.rawValue
+    @AppStorage("vv.sort.ascending") private var sortAscending = true
 
     @State private var showImporter = false
     @State private var showFolderPicker = false
     @State private var showPrivate = false
-    @State private var playing: VideoItem?
-    @State private var pendingPrivateMove: VideoItem?
     @State private var toast: String?
     @State private var logoPressCount = 0
 
-    // MARK: - 计算属性
-
-    private var ownCount: Int {
-        library.plainVideos.filter { item in
-            if case .own = item.source { return true } else { return false }
-        }.count
+    private var sortField: MediaSortField {
+        MediaSortField(rawValue: sortFieldRaw) ?? .name
     }
 
-    private var continueItems: [VideoItem] {
-        let watched = library.plainVideos.filter { progress.fraction(for: $0.id) > 0.01 }
-        let sorted = watched.sorted { lhs, rhs in
-            let l = progress.record(for: lhs.id)?.updatedAt ?? .distantPast
-            let r = progress.record(for: rhs.id)?.updatedAt ?? .distantPast
-            return l > r
-        }
-        return Array(sorted.prefix(10))
+    private var sortedRootFolders: [MediaFolder] {
+        sortedFolders(library.rootFolders(), field: sortField, ascending: sortAscending)
     }
 
     private var toastBinding: Binding<Bool> {
@@ -49,13 +41,15 @@ struct VideosView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                overviewCard
-                if !continueItems.isEmpty {
-                    continueSection
+            LazyVStack(spacing: 10) {
+                headerCard
+                sortStatusRow
+                ForEach(sortedRootFolders) { folder in
+                    rootFolderRow(folder)
                 }
-                folderSection
-                videoSection
+                if library.plainVideos.isEmpty {
+                    emptyHintCard
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
@@ -74,17 +68,15 @@ struct VideosView: View {
         .navigationTitle("我的视频")
         .navigationBarTitleDisplayMode(.large)
         .toolbar { toolbar }
+        .navigationDestination(for: FolderRoute.self) { route in
+            FolderBrowserView(route: route)
+        }
         .onAppear {
             // 每次进入都触发后台静默扫描：不显示加载态、不阻塞、不重排已有列表
             library.prepareAndScan()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             library.refresh()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .pipRestoreRequested)) { note in
-            if let item = note.object as? VideoItem {
-                playing = item
-            }
         }
         .sheet(isPresented: $showPrivate) {
             NavigationStack { VaultView() }
@@ -102,21 +94,14 @@ struct VideosView: View {
             }
         }
         .sheet(isPresented: $showFolderPicker) {
-            FolderPicker { url in
+            FolderPicker(onPick: { url in
                 library.authorizeFolder(url)
                 showFolderPicker = false
-            }
+            }, onReject: { message in
+                library.errorMessage = message
+                showFolderPicker = false
+            })
             .ignoresSafeArea()
-        }
-        .fullScreenCover(item: $playing) { item in
-            PlayerScreen(item: item) { playing = nil }
-        }
-        .sheet(item: $pendingPrivateMove) { item in
-            MoveToPrivateSheet(item: item) { moved in
-                if moved { toast = "已移入私密文件夹" }
-                pendingPrivateMove = nil
-            }
-            .presentationDetents([.medium])
         }
         .alert("提示", isPresented: toastBinding) {
             Button("好", role: .cancel) {}
@@ -130,9 +115,9 @@ struct VideosView: View {
         }
     }
 
-    // MARK: - 顶部概览
+    // MARK: - 顶部概览（「本地媒体库」）
 
-    private var overviewCard: some View {
+    private var headerCard: some View {
         GlassCard(cornerRadius: DS.corner, padding: 14) {
             VStack(spacing: 14) {
                 HStack(spacing: 12) {
@@ -157,7 +142,7 @@ struct VideosView: View {
                     .onLongPressGesture(minimumDuration: 1.0) { showPrivate = true }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("XSPlayer 本地媒体库").font(.headline)
+                        Text("本地媒体库").font(.headline)
                         Text("\(library.plainVideos.count) 个视频 · \(library.authorizedFolders.count) 个授权文件夹")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -176,134 +161,65 @@ struct VideosView: View {
         }
     }
 
-    // MARK: - 继续观看
+    private var sortStatusRow: some View {
+        HStack {
+            Text("文件夹")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Label("按\(sortField.title)\(sortAscending ? "升序" : "降序")", systemImage: sortAscending ? "arrow.up" : "arrow.down")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 2)
+    }
 
-    private var continueSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader("继续观看", systemImage: "play.circle.fill")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(continueItems) { item in
-                        ContinueWatchingCard(item: item) { playing = item }
-                    }
-                }
-                .padding(.vertical, 2)
+    @ViewBuilder
+    private func rootFolderRow(_ folder: MediaFolder) -> some View {
+        if case .authorized(_) = folder.source, let authorized = library.authorizedFolders.first(where: { folder.source == .authorized($0.id) }) {
+            NavigationLink(value: FolderRoute(source: folder.source, path: "", title: folder.name)) {
+                FolderRow(folder: folder)
             }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button(role: .destructive) {
+                    library.removeAuthorizedFolder(authorized)
+                } label: {
+                    Label("移除授权文件夹", systemImage: "minus.circle")
+                }
+            }
+        } else {
+            NavigationLink(value: FolderRoute(source: folder.source, path: "", title: folder.name)) {
+                FolderRow(folder: folder)
+            }
+            .buttonStyle(.plain)
         }
     }
 
-    // MARK: - 文件夹
-
-    private var folderSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader("文件夹", systemImage: "folder.fill")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    FolderTile(
-                        title: "我的视频",
-                        count: ownCount,
-                        systemImage: "folder.fill",
-                        tint: DS.accent
-                    )
-                    ForEach(library.authorizedFolders) { folder in
-                        FolderTile(
-                            title: folder.name,
-                            count: authorizedCount(folder.id),
-                            systemImage: "externaldrive.connected.to.line.below.fill",
-                            tint: .blue
-                        )
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                library.removeAuthorizedFolder(folder)
-                            } label: {
-                                Label("移除授权文件夹", systemImage: "minus.circle")
-                            }
-                        }
-                    }
-                    Button { showFolderPicker = true } label: {
-                        VStack(spacing: 8) {
-                            ZStack {
-                                Circle().fill(.ultraThinMaterial)
-                                Image(systemName: "plus").font(.title3.weight(.semibold))
-                            }
-                            .frame(width: 44, height: 44)
-                            Text("添加文件夹").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        .frame(width: 96)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.vertical, 2)
-            }
-        }
-    }
-
-    // MARK: - 视频列表（按文件夹分组）
-
-    private var videoSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader("全部视频", systemImage: "video.fill")
-            if library.plainVideos.isEmpty {
-                emptyCard
-            } else {
-                ForEach(library.groupedVideos(library.plainVideos)) { group in
-                    GlassCard(cornerRadius: DS.corner, padding: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 8) {
-                                Image(systemName: groupIcon(group.source))
-                                    .foregroundStyle(groupTint(group.source))
-                                Text(group.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
-                                Text("\(group.items.count) 个")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 4)
-                            .padding(.bottom, 6)
-
-                            ForEach(group.items) { item in
-                                VideoRow(item: item) { playing = item }
-                                    .contextMenu {
-                                        Button {
-                                            moveToPrivate(item)
-                                        } label: {
-                                            Label("移入私密文件夹", systemImage: "lock")
-                                        }
-                                        Button(role: .destructive) {
-                                            library.delete(item)
-                                        } label: {
-                                            Label("删除", systemImage: "trash")
-                                        }
-                                    }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var emptyCard: some View {
-        GlassCard {
-            VStack(spacing: 12) {
-                Image(systemName: "film").font(.system(size: 40)).foregroundStyle(.secondary)
+    private var emptyHintCard: some View {
+        GlassCard(cornerRadius: DS.corner, padding: 14) {
+            VStack(spacing: 10) {
+                Image(systemName: "film").font(.system(size: 34)).foregroundStyle(.secondary)
                 Text("还没有视频").font(.headline)
-                Text("点上方「导入视频」把视频放进 XSPlayer 文件夹，或「添加文件夹」授权一个文件夹后自动扫描。")
+                Text("点上方「导入视频」把视频放进 XSPlayer 文件夹，或「添加文件夹」授权一个文件夹后自动递归扫描。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 18)
+            .padding(.vertical, 10)
         }
+        .padding(.top, 6)
     }
 
-    // MARK: - 工具栏（右上角设置按钮）
+    // MARK: - 工具栏（排序 + 右上角设置）
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            SortMenu()
+        }
         ToolbarItem(placement: .topBarTrailing) {
             NavigationLink {
                 SettingsView()
@@ -315,29 +231,143 @@ struct VideosView: View {
             .accessibilityLabel("设置")
         }
     }
+}
 
-    // MARK: - 辅助
+// MARK: - 子文件夹页面（递归进入）
 
-    private func authorizedCount(_ folderID: UUID) -> Int {
-        library.plainVideos.filter { item in
-            if case .authorized(let id) = item.source { return id == folderID } else { return false }
-        }.count
+struct FolderBrowserView: View {
+    let route: FolderRoute
+
+    @EnvironmentObject private var library: VideoLibrary
+    @EnvironmentObject private var crypto: CryptoManager
+
+    @AppStorage("vv.sort.field") private var sortFieldRaw = MediaSortField.name.rawValue
+    @AppStorage("vv.sort.ascending") private var sortAscending = true
+
+    @State private var playing: VideoItem?
+    @State private var pendingPrivateMove: VideoItem?
+    @State private var toast: String?
+
+    private var sortField: MediaSortField {
+        MediaSortField(rawValue: sortFieldRaw) ?? .name
     }
 
-    private func groupIcon(_ source: VideoSource) -> String {
-        switch source {
-        case .own: return "folder.fill"
-        case .authorized: return "externaldrive.connected.to.line.below.fill"
-        case .vault: return "lock.fill"
+    private var toastBinding: Binding<Bool> {
+        Binding(get: { toast != nil }, set: { if !$0 { toast = nil } })
+    }
+
+    var body: some View {
+        let data = library.contents(of: route.source, at: route.path)
+        let folders = sortedFolders(data.folders, field: sortField, ascending: sortAscending)
+        let videos = sortedVideos(data.videos, field: sortField, ascending: sortAscending)
+
+        ScrollView {
+            LazyVStack(spacing: 8) {
+                if folders.isEmpty && videos.isEmpty {
+                    emptyCard
+                }
+                if !folders.isEmpty || !videos.isEmpty {
+                    HStack {
+                        Text(folders.isEmpty ? "视频" : (videos.isEmpty ? "文件夹" : "文件夹与视频"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Label("按\(sortField.title)\(sortAscending ? "升序" : "降序")",
+                              systemImage: sortAscending ? "arrow.up" : "arrow.down")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 2)
+                }
+                ForEach(folders) { folder in
+                    NavigationLink(value: FolderRoute(source: folder.source, path: folder.path, title: folder.name)) {
+                        FolderRow(folder: folder)
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(videos) { item in
+                    videoRow(item)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background {
+            ZStack {
+                Color(.systemGroupedBackground)
+                LinearGradient(
+                    colors: [DS.accent.opacity(0.08), Color.clear],
+                    startPoint: .top, endPoint: .center
+                )
+            }
+            .ignoresSafeArea()
+        }
+        .navigationTitle(route.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                SortMenu()
+            }
+        }
+        .fullScreenCover(item: $playing) { item in
+            PlayerScreen(item: item) { playing = nil }
+        }
+        .sheet(item: $pendingPrivateMove) { item in
+            MoveToPrivateSheet(item: item) { moved in
+                if moved { toast = "已移入私密文件夹" }
+                pendingPrivateMove = nil
+            }
+            .presentationDetents([.medium])
+        }
+        .alert("提示", isPresented: toastBinding) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(toast ?? "")
         }
     }
 
-    private func groupTint(_ source: VideoSource) -> Color {
-        switch source {
-        case .own: return DS.accent
-        case .authorized: return .blue
-        case .vault: return .orange
+    private var emptyCard: some View {
+        GlassCard(cornerRadius: DS.corner, padding: 14) {
+            VStack(spacing: 10) {
+                Image(systemName: "folder").font(.system(size: 36)).foregroundStyle(.secondary)
+                Text("此文件夹为空").font(.headline)
+                Text("可以在「我的视频」首页导入视频，或把视频移入当前文件夹后回来查看。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
         }
+        .padding(.top, 10)
+    }
+
+    private func videoRow(_ item: VideoItem) -> some View {
+        VideoRow(item: item) { playing = item }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: 0.5)
+            }
+            .contextMenu {
+                Button {
+                    moveToPrivate(item)
+                } label: {
+                    Label("移入私密文件夹", systemImage: "lock")
+                }
+                Button(role: .destructive) {
+                    library.delete(item)
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
     }
 
     private func moveToPrivate(_ item: VideoItem) {
@@ -360,20 +390,43 @@ struct VideosView: View {
 
 // MARK: - 组件
 
-private struct SectionHeader: View {
-    let title: String
-    let systemImage: String
+private struct SortMenu: View {
+    @AppStorage("vv.sort.field") private var fieldRaw = MediaSortField.name.rawValue
+    @AppStorage("vv.sort.ascending") private var ascending = true
 
-    init(_ title: String, systemImage: String) {
-        self.title = title
-        self.systemImage = systemImage
+    private var field: MediaSortField {
+        MediaSortField(rawValue: fieldRaw) ?? .name
     }
 
     var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.leading, 4)
+        Menu {
+            Section("排序方式") {
+                ForEach(MediaSortField.allCases) { item in
+                    Button {
+                        fieldRaw = item.rawValue
+                    } label: {
+                        if field == item {
+                            Label(item.title, systemImage: "checkmark")
+                        } else {
+                            Label(item.title, systemImage: item.icon)
+                        }
+                    }
+                }
+            }
+            Section {
+                Button {
+                    ascending.toggle()
+                } label: {
+                    Label(ascending ? "升序（当前）" : "降序（当前）",
+                          systemImage: ascending ? "arrow.up" : "arrow.down")
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 34, height: 34)
+        }
+        .accessibilityLabel("排序")
     }
 }
 
@@ -406,104 +459,66 @@ private struct QuickActionButton: View {
     }
 }
 
-private struct FolderTile: View {
-    let title: String
-    let count: Int
-    let systemImage: String
-    let tint: Color
+struct FolderRow: View {
+    let folder: MediaFolder
+
+    private var tint: Color {
+        switch folder.source {
+        case .own: return DS.accent
+        case .authorized: return .blue
+        case .vault: return .orange
+        }
+    }
+
+    private var icon: String {
+        switch folder.source {
+        case .own: return "folder.fill"
+        case .authorized: return "externaldrive.connected.to.line.below.fill"
+        case .vault: return "lock.fill"
+        }
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 12) {
             ZStack {
-                Circle().fill(tint.opacity(0.16))
-                Image(systemName: systemImage).font(.title3).foregroundStyle(tint)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(tint.opacity(0.16))
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(tint)
             }
-            .frame(width: 44, height: 44)
-            Text(title)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-            Text("\(count) 个")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            .frame(width: 46, height: 46)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(folder.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text("\(folder.videoCount) 个视频 · \(folder.formattedSize)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
-        .frame(width: 96)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background {
-            RoundedRectangle(cornerRadius: DS.innerCorner, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(.ultraThinMaterial)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: DS.innerCorner, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(.quaternary, lineWidth: 0.5)
         }
-    }
-}
-
-private struct ContinueWatchingCard: View {
-    let item: VideoItem
-    let action: () -> Void
-    @EnvironmentObject private var progress: PlaybackProgressStore
-
-    private var fraction: Double {
-        min(1, max(0, progress.fraction(for: item.id)))
-    }
-
-    private var remainingText: String {
-        guard let rec = progress.record(for: item.id) else { return "" }
-        return "剩余 " + formatClock(max(0, rec.duration - rec.time))
-    }
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .bottomLeading) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [DS.accent.opacity(0.38), Color.black.opacity(0.6)],
-                                startPoint: .topLeading, endPoint: .bottomTrailing
-                            )
-                        )
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 30))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.28))
-                            Capsule().fill(DS.accent)
-                                .frame(width: max(4, geo.size.width * CGFloat(fraction)))
-                        }
-                    }
-                    .frame(height: 4)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
-                }
-                .frame(width: 156, height: 92)
-
-                Text(item.displayName)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(remainingText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: 156, alignment: .leading)
-            .padding(10)
-            .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5)
-            }
-        }
-        .buttonStyle(.plain)
+        .contentShape(Rectangle())
     }
 }
 
 /// 视频列表行：缩略图占位 + 名称 + 大小/日期 + 已观看进度。
-/// 被 VideosView 与 VaultView 共用。
+/// 被 FolderBrowserView 与 VaultView 共用。
 struct VideoRow: View {
     let item: VideoItem
     let action: () -> Void
@@ -577,5 +592,51 @@ struct VideoRow: View {
             }
         }
         .frame(width: 64, height: 44)
+    }
+}
+
+// MARK: - 排序工具
+
+func sortedFolders(_ folders: [MediaFolder], field: MediaSortField, ascending: Bool) -> [MediaFolder] {
+    folders.sorted { lhs, rhs in
+        let result: ComparisonResult
+        switch field {
+        case .name:
+            result = lhs.name.localizedStandardCompare(rhs.name)
+        case .date:
+            result = lhs.latestDate.compare(rhs.latestDate)
+        case .size:
+            if lhs.totalSize == rhs.totalSize {
+                result = .orderedSame
+            } else {
+                result = lhs.totalSize < rhs.totalSize ? .orderedAscending : .orderedDescending
+            }
+        }
+        if result == .orderedSame {
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+        return ascending ? result == .orderedAscending : result == .orderedDescending
+    }
+}
+
+func sortedVideos(_ videos: [VideoItem], field: MediaSortField, ascending: Bool) -> [VideoItem] {
+    videos.sorted { lhs, rhs in
+        let result: ComparisonResult
+        switch field {
+        case .name:
+            result = lhs.name.localizedStandardCompare(rhs.name)
+        case .date:
+            result = lhs.createdAt.compare(rhs.createdAt)
+        case .size:
+            if lhs.size == rhs.size {
+                result = .orderedSame
+            } else {
+                result = lhs.size < rhs.size ? .orderedAscending : .orderedDescending
+            }
+        }
+        if result == .orderedSame {
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+        return ascending ? result == .orderedAscending : result == .orderedDescending
     }
 }

@@ -41,6 +41,8 @@ enum VaultError: LocalizedError {
     case keychainUnavailable
     case biometryUnavailable
     case fileNotFound
+    case notFolder
+    case moveFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -52,6 +54,8 @@ enum VaultError: LocalizedError {
         case .keychainUnavailable: return "钥匙串不可用"
         case .biometryUnavailable: return "此设备不支持面容 ID"
         case .fileNotFound: return "文件不存在"
+        case .notFolder: return "只能选择文件夹，不能选择文件"
+        case .moveFailed(let reason): return reason
         }
     }
 }
