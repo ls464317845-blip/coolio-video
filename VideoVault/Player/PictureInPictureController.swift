@@ -12,7 +12,7 @@ final class PictureInPictureController: NSObject, AVPictureInPictureControllerDe
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         self.layer = playerLayer
         if let existing = controller, existing.playerLayer === playerLayer { return }
-        let pip = AVPictureInPictureController(playerLayer: playerLayer)
+        guard let pip = AVPictureInPictureController(playerLayer: playerLayer) else { return }
         pip.delegate = self
         pip.canStartPictureInPictureAutomaticallyFromInline = true
         controller = pip
