@@ -20,7 +20,7 @@ struct EpisodeSheet: View {
                             HStack(spacing: 12) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 8)
-                                        .fill(item.id == current.id ? DS.accent.opacity(0.2) : .quaternary)
+                                        .fill(item.id == current.id ? AnyShapeStyle(DS.accent.opacity(0.2)) : AnyShapeStyle(.quaternary))
                                     Image(systemName: item.id == current.id ? "play.circle.fill" : "play.rectangle")
                                         .foregroundStyle(item.id == current.id ? DS.accent : .secondary)
                                 }

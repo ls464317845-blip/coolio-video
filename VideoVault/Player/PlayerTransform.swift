@@ -50,10 +50,7 @@ enum PlayerTransform {
     /// 把画面状态应用到 layer（iOS 16+ 用 videoRotationAngle 做真实旋转）。
     static func apply(_ state: State, to layer: AVPlayerLayer) {
         layer.videoGravity = FillMode(rawValue: state.fillMode)?.gravity ?? .resizeAspect
-        if #available(iOS 16.0, *) {
-            layer.videoRotationAngle = Double(state.rotation)
-        }
-        // 平移用 transform（旋转后仍以画面中心为基准）
+        // 旋转与平移统一用 layer 的 affine transform（各版本可用）
         let angle = CGFloat(state.rotation) * .pi / 180
         var t = CGAffineTransform(translationX: state.offsetX, y: state.offsetY)
         t = t.rotated(by: angle)
