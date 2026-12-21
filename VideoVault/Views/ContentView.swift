@@ -10,14 +10,7 @@ struct ContentView: View {
                 VideosView()
             }
             .tabItem {
-                Label("视频", systemImage: "film.stack")
-            }
-
-            NavigationStack {
-                VaultView()
-            }
-            .tabItem {
-                Label("加密", systemImage: "lock.shield")
+                Label("我的视频", systemImage: "film.stack")
             }
 
             NavigationStack {
@@ -27,7 +20,7 @@ struct ContentView: View {
                 Label("设置", systemImage: "gearshape")
             }
         }
-        .tint(.red)
+        .tint(DS.accent)
         .onAppear { crypto.refresh() }
     }
 }

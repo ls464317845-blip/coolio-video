@@ -25,6 +25,7 @@
 		A19BA4265B30DEDA33C2299A /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 478A61D14A62EAFF778205CF /* VaultView.swift */; };
 		9CE97747A5859F3FD5D4E8E7 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1561CE8AE2D89BB33CD4234 /* SettingsView.swift */; };
 		7C4C420F52DFF08EC96E70A3 /* PlayerScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92500FCE3643D16FDA94EC6C /* PlayerScreen.swift */; };
+		ECFA99065D3CDF50DB991AF4 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = D77A33F72D072D78C3A4371F /* DesignSystem.swift */; };
 		EFCAEC5485A85D213467E48C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DB0F30F5BDF8F66201D913FE /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -47,6 +48,7 @@
 		478A61D14A62EAFF778205CF /* VaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VaultView.swift"; sourceTree = "<group>"; };
 		C1561CE8AE2D89BB33CD4234 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
 		92500FCE3643D16FDA94EC6C /* PlayerScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerScreen.swift"; sourceTree = "<group>"; };
+		D77A33F72D072D78C3A4371F /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DesignSystem.swift"; sourceTree = "<group>"; };
 		1EF91E9CE1841BED4FC15AEB /* VideoVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VideoVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0BAAC5FAC3379CBCC1042B19 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "VideoVault/Info.plist"; sourceTree = "<group>"; };
 		DB0F30F5BDF8F66201D913FE /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "VideoVault/Resources/Assets.xcassets"; sourceTree = "<group>"; };
@@ -126,6 +128,7 @@
 				478A61D14A62EAFF778205CF /* VaultView.swift */,
 				C1561CE8AE2D89BB33CD4234 /* SettingsView.swift */,
 				92500FCE3643D16FDA94EC6C /* PlayerScreen.swift */,
+				D77A33F72D072D78C3A4371F /* DesignSystem.swift */,
 			);
 			path = "VideoVault/Views";
 			sourceTree = "<group>";
@@ -220,6 +223,7 @@
 				A19BA4265B30DEDA33C2299A /* VaultView.swift in Sources */,
 				9CE97747A5859F3FD5D4E8E7 /* SettingsView.swift in Sources */,
 				7C4C420F52DFF08EC96E70A3 /* PlayerScreen.swift in Sources */,
+				ECFA99065D3CDF50DB991AF4 /* DesignSystem.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

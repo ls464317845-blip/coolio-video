@@ -1,14 +1,14 @@
 import SwiftUI
 import AVFoundation
 
-/// 全屏播放器页面：自定义手势 + 控制层 + HUD + 画中画。
+/// 全屏播放器页面：统一手势 + 玻璃控制层 + HUD + 画中画。
 struct PlayerScreen: View {
     let item: VideoItem
     let onExit: () -> Void
 
     @EnvironmentObject private var settings: AppSettings
     @StateObject private var model = PlayerViewModel()
-    @State private var pip = PictureInPictureController()
+    @StateObject private var pip = PictureInPictureController()
     @State private var playerLayer: AVPlayerLayer?
     @State private var hudText: String?
     @State private var hudProgress: CGFloat?
@@ -23,40 +23,34 @@ struct PlayerScreen: View {
             PlayerView(
                 player: model.player,
                 onTap: { toggleControls() },
-                onDoubleTap: {
-                    if settings.doubleTapPlayPause { model.togglePlay() }
-                },
+                onDoubleTap: { model.togglePlay() },
                 onPanBegan: { axis in
-                    hudText = axis == .seek ? "00:00 / 00:00" : nil
+                    if axis == .seek {
+                        hudText = "\(formatTime(model.currentTime)) / \(formatTime(model.duration))"
+                        hudProgress = model.duration > 0 ? CGFloat(model.currentTime / model.duration) : 0
+                    }
                 },
-                onPanChanged: { axis, delta in handlePan(axis: axis, delta: delta) },
+                onPanProgress: { axis, value in handlePan(axis: axis, value: value) },
                 onPanEnded: { hudText = nil; hudProgress = nil },
                 onPinch: { velocity in
-                    // 捏合调节倍速
                     let factor = velocity > 0 ? 0.25 : -0.25
                     let newSpeed = min(3.0, max(0.5, model.speed + factor))
                     model.setSpeed(newSpeed)
                     flashHUD("倍速 \(formatSpeed(newSpeed))x")
                 },
-                onLayerReady: { layer in
-                    playerLayer = layer
-                }
+                baselineProvider: { axis in baseline(for: axis) },
+                onLayerReady: { layer in playerLayer = layer }
             )
             .ignoresSafeArea()
 
-            // HUD 指示（亮度/音量/进度）
             if let text = hudText {
-                HUDView(text: text, progress: hudProgress)
-                    .transition(.opacity)
+                HUDView(text: text, progress: hudProgress).transition(.opacity)
             }
 
-            // 控制层
             if model.showControls {
-                controlsOverlay
-                    .transition(.opacity)
+                controlsOverlay.transition(.opacity)
             }
 
-            // 锁定按钮
             if model.isLocked {
                 VStack {
                     Spacer()
@@ -64,10 +58,8 @@ struct PlayerScreen: View {
                         withAnimation { model.isLocked = false }
                     } label: {
                         Image(systemName: "lock.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white)
-                            .padding(14)
-                            .background(.black.opacity(0.45), in: Circle())
+                            .font(.title2).foregroundStyle(.white)
+                            .padding(14).background(.black.opacity(0.45), in: Circle())
                     }
                     .padding(.bottom, 40)
                 }
@@ -78,30 +70,55 @@ struct PlayerScreen: View {
         .onDisappear(perform: cleanup)
     }
 
+    // MARK: - 手势基线（绝对调节，三轴手感一致）
+
+    private func baseline(for axis: PanAxis) -> CGFloat {
+        switch axis {
+        case .brightness: return SystemBrightness.current
+        case .volume: return CGFloat(SystemVolume.shared.current)
+        case .seek: return model.currentTime
+        }
+    }
+
+    private func handlePan(axis: PanAxis, value: CGFloat) {
+        switch axis {
+        case .brightness:
+            let v = min(1, max(0.05, value))
+            SystemBrightness.set(v)
+            hudText = "亮度"
+            hudProgress = v
+
+        case .volume:
+            let v = min(1, max(0, value))
+            SystemVolume.shared.set(Float(v))
+            hudText = "音量"
+            hudProgress = v
+
+        case .seek:
+            guard model.duration > 0 else { return }
+            let t = min(model.duration, max(0, value))
+            model.seek(to: t)
+            hudText = "\(formatTime(t)) / \(formatTime(model.duration))"
+            hudProgress = CGFloat(t / model.duration)
+        }
+    }
+
     // MARK: - 控制层
 
     private var controlsOverlay: some View {
         VStack {
-            // 顶部栏
             HStack(spacing: 16) {
                 Button { exitPlayer() } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.title2.weight(.semibold))
+                    Image(systemName: "chevron.left").font(.title2.weight(.semibold))
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayName)
-                        .font(.headline)
-                        .lineLimit(1)
+                    Text(item.displayName).font(.headline).lineLimit(1)
                     if model.duration > 0 {
-                        Text("总时长 \(formatTime(model.duration))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text("总时长 \(formatTime(model.duration))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                Button {
-                    withAnimation { model.isLocked = true }
-                } label: {
+                Button { withAnimation { model.isLocked = true } } label: {
                     Image(systemName: "lock.open")
                 }
                 Menu {
@@ -114,61 +131,42 @@ struct PlayerScreen: View {
             }
             .foregroundStyle(.white)
             .padding()
-            .background(
-                LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom)
-            )
+            .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
 
             Spacer()
 
-            // 中央播放控制
             HStack(spacing: 60) {
-                Button { model.skip(-10) } label: {
-                    Image(systemName: "gobackward.10").font(.title)
-                }
+                Button { model.skip(-10) } label: { Image(systemName: "gobackward.10").font(.title) }
                 Button { model.togglePlay() } label: {
                     Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 56))
                 }
-                Button { model.skip(10) } label: {
-                    Image(systemName: "goforward.10").font(.title)
-                }
+                Button { model.skip(10) } label: { Image(systemName: "goforward.10").font(.title) }
             }
             .foregroundStyle(.white)
             .padding(.bottom, 24)
 
-            // 底部进度条 + 工具
             VStack(spacing: 8) {
                 HStack(spacing: 12) {
                     Text(formatTime(model.currentTime)).monospacedDigit()
                     Slider(
-                        value: Binding(
-                            get: { model.currentTime },
-                            set: { model.seek(to: $0) }
-                        ),
+                        value: Binding(get: { model.currentTime }, set: { model.seek(to: $0) }),
                         in: 0...max(model.duration, 0.1)
                     )
                     .tint(.red)
                     Text(formatTime(model.duration)).monospacedDigit()
                 }
-                .font(.caption)
-                .foregroundStyle(.white)
+                .font(.caption).foregroundStyle(.white)
 
                 HStack(spacing: 24) {
-                    Button {
-                        showSpeedMenu = true
-                    } label: {
-                        Text(formatSpeed(model.speed) + "x")
-                    }
+                    Button { showSpeedMenu = true } label: { Text(formatSpeed(model.speed) + "x") }
                     Spacer()
-                    Button {
-                        pip.start()
-                    } label: {
+                    Button { pip.start() } label: {
                         Image(systemName: "pip.enter")
+                            .foregroundStyle(pip.isPossible ? .white : .white.opacity(0.4))
                     }
                     .disabled(!pip.isSupported)
-                    Button {
-                        exitPlayer()
-                    } label: {
+                    Button { exitPlayer() } label: {
                         Image(systemName: "rectangle.fill.on.rectangle.fill")
                     }
                 }
@@ -176,13 +174,9 @@ struct PlayerScreen: View {
                 .font(.subheadline)
             }
             .padding()
-            .background(
-                LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
-            )
+            .background(LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
         }
-        .sheet(isPresented: $showSpeedMenu) {
-            speedSheet
-        }
+        .sheet(isPresented: $showSpeedMenu) { speedSheet }
     }
 
     private var speedSheet: some View {
@@ -190,15 +184,12 @@ struct PlayerScreen: View {
             Text("播放倍速").font(.headline).padding(.top)
             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { s in
                 Button {
-                    model.setSpeed(s)
-                    showSpeedMenu = false
+                    model.setSpeed(s); showSpeedMenu = false
                 } label: {
                     HStack {
                         Text(formatSpeed(s) + "x")
                         Spacer()
-                        if abs(model.speed - s) < 0.01 {
-                            Image(systemName: "checkmark")
-                        }
+                        if abs(model.speed - s) < 0.01 { Image(systemName: "checkmark") }
                     }
                     .padding(.vertical, 6)
                 }
@@ -207,36 +198,6 @@ struct PlayerScreen: View {
         }
         .padding()
         .presentationDetents([.medium])
-    }
-
-    // MARK: - 手势处理
-
-    private func handlePan(axis: PanAxis, delta: CGFloat) {
-        switch axis {
-        case .brightness:
-            guard settings.brightnessGesture else { return }
-            let sensitivity = CGFloat(settings.brightnessSensitivity)
-            let newValue = SystemBrightness.current + delta * sensitivity
-            SystemBrightness.set(newValue)
-            hudText = "亮度"
-            hudProgress = SystemBrightness.current
-
-        case .volume:
-            guard settings.volumeGesture else { return }
-            let sensitivity = Float(settings.volumeSensitivity)
-            let newValue = SystemVolume.shared.current + Float(delta) * sensitivity
-            SystemVolume.shared.set(newValue)
-            hudText = "音量"
-            hudProgress = CGFloat(SystemVolume.shared.current)
-
-        case .seek:
-            guard settings.seekGesture, model.duration > 0 else { return }
-            let sensitivity = CGFloat(settings.seekSensitivity)
-            let deltaSeconds = delta * model.duration * 0.5 * sensitivity
-            model.seek(to: model.currentTime + deltaSeconds)
-            hudText = "\(formatTime(model.currentTime)) / \(formatTime(model.duration))"
-            hudProgress = CGFloat(model.currentTime / model.duration)
-        }
     }
 
     private func flashHUD(_ text: String) {
@@ -255,9 +216,7 @@ struct PlayerScreen: View {
     private func scheduleHideControls() {
         hideWork?.cancel()
         guard settings.autoHideControls else { return }
-        let work = DispatchWorkItem {
-            withAnimation { model.showControls = false }
-        }
+        let work = DispatchWorkItem { withAnimation { model.showControls = false } }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
     }
@@ -269,11 +228,10 @@ struct PlayerScreen: View {
             let url = try VideoLibrary.shared.temporaryPlaybackURL(for: item)
             model.load(url: url)
             model.loopEnabled = settings.loopPlayback
-            // PiP 需要在 layer 进入视图层级后初始化，延迟到下一个 run loop
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak model] in
-                guard let model, let layer = self.playerLayer, model.player.currentItem != nil else { return }
-                self.pip.setup(with: layer)
-            }
+
+            // PiP：等待 layer 进入窗口层级且视频 ready 后再初始化，多次尝试直到成功
+            schedulePiPSetup(attempts: 20)
+
             model.setSpeed(settings.defaultSpeed)
             if settings.rememberProgress {
                 let key = "vv.progress.\(item.id.uuidString)"
@@ -287,13 +245,24 @@ struct PlayerScreen: View {
         }
     }
 
+    private func schedulePiPSetup(attempts: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak model] in
+            guard let model, let layer = self.playerLayer, model.player.currentItem != nil else { return }
+            self.pip.setup(with: layer)
+            if !self.pip.isPossible && attempts > 0 {
+                self.schedulePiPSetup(attempts: attempts - 1)
+            }
+        }
+    }
+
     private func cleanup() {
         hideWork?.cancel()
         let key = "vv.progress.\(item.id.uuidString)"
         if settings.rememberProgress {
             UserDefaults.standard.set(model.currentTime, forKey: key)
         }
-        model.stop()
+        // 若已进入画中画，不打断；否则停止播放
+        if !pip.isActive { model.stop() }
     }
 
     private func exitPlayer() {
@@ -303,8 +272,6 @@ struct PlayerScreen: View {
         onExit()
         dismiss()
     }
-
-    // MARK: - 工具
 
     private func formatTime(_ seconds: Double) -> String {
         guard seconds.isFinite else { return "00:00" }

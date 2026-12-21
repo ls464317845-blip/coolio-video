@@ -9,23 +9,30 @@ struct SettingsView: View {
     @State private var oldPassword = ""
     @State private var newPassword = ""
     @State private var message: String?
+    @State private var showPrivate = false
+    @State private var showFolderPicker = false
 
     var body: some View {
         List {
             // MARK: 外观
             Section("外观") {
-                Picker("页面风格", selection: $theme.mode) {
-                    ForEach(ThemeMode.allCases) { mode in
-                        Label(mode.title, systemImage: icon(for: mode)).tag(mode)
-                    }
-                }
-                .pickerStyle(.inline)
-                Text("默认跟随系统，可在浅色/深色间自动切换，也可手动指定。")
+                GlassSegmentedPicker(
+                    title: "页面风格",
+                    selection: $theme.mode,
+                    label: { $0.title },
+                    icon: { icon(for: $0) }
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                Text("默认跟随系统，自动切换浅色/深色，也可手动指定。")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            // MARK: 安全
-            Section("安全") {
+            // MARK: 私密文件夹
+            Section("私密文件夹") {
+                NavigationLink { VaultView() } label: {
+                    Label("打开私密文件夹", systemImage: "lock.shield.fill")
+                }
                 Picker("默认解锁方式", selection: $settings.unlockMethod) {
                     ForEach(UnlockMethod.allCases) { method in
                         Text(method.title).tag(method)
@@ -37,7 +44,7 @@ struct SettingsView: View {
                     NavigationLink("修改密码") {
                         Form {
                             SecureField("当前密码", text: $oldPassword)
-                            SecureField("新密码", text: $newPassword)
+                            SecureField("新密码（至少 4 位）", text: $newPassword)
                             Button("确认修改") { changePassword() }
                                 .disabled(oldPassword.isEmpty || newPassword.count < 4)
                         }
@@ -46,22 +53,32 @@ struct SettingsView: View {
                     Button(role: .destructive) {
                         crypto.resetVault()
                         library.deleteAll(inVault: true)
-                        message = "加密文件夹已重置，其中的视频已删除"
+                        message = "私密文件夹已重置，其中的视频已删除"
                     } label: {
-                        Label("重置加密文件夹", systemImage: "trash")
+                        Label("重置私密文件夹", systemImage: "trash")
                     }
                 }
             }
 
-            // MARK: 播放器手势
-            Section("播放器手势") {
-                Toggle("左侧上下滑调亮度", isOn: $settings.brightnessGesture)
-                Toggle("右侧上下滑调音量", isOn: $settings.volumeGesture)
-                Toggle("左右滑动快进/快退", isOn: $settings.seekGesture)
-                Toggle("双击播放/暂停", isOn: $settings.doubleTapPlayPause)
-                SliderRow(title: "亮度灵敏度", value: $settings.brightnessSensitivity, range: 0.3...2.5)
-                SliderRow(title: "音量灵敏度", value: $settings.volumeSensitivity, range: 0.3...2.5)
-                SliderRow(title: "快进灵敏度", value: $settings.seekSensitivity, range: 0.3...2.5)
+            // MARK: 文件夹
+            Section("文件夹") {
+                Button { showFolderPicker = true } label: {
+                    Label("添加授权文件夹", systemImage: "folder.badge.plus")
+                }
+                ForEach(library.authorizedFolders) { folder in
+                    HStack {
+                        Image(systemName: "externaldrive.connected.to.line.below.fill").foregroundStyle(.blue)
+                        Text(folder.name).lineLimit(1)
+                        Spacer()
+                        Button(role: .destructive) { library.removeAuthorizedFolder(folder) } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Button("刷新所有文件夹") { library.refresh(); message = "已刷新" }
+                Text("App 自带文件夹：\(library.videosURL.lastPathComponent)/")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             // MARK: 播放
@@ -74,29 +91,34 @@ struct SettingsView: View {
                     Text("默认倍速：\(formatSpeed(settings.defaultSpeed))x")
                     Slider(value: $settings.defaultSpeed, in: 0.5...3.0, step: 0.25)
                 }
-            }
-
-            // MARK: 文件
-            Section("文件") {
-                Text("App 自带文件夹：\(library.videosURL.lastPathComponent)/ 与 \(library.vaultURL.lastPathComponent)/")
+                Text("手势默认生效：左侧上下调亮度、右侧上下调音量、左右滑动调进度、双击播放/暂停。")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("清理播放缓存") { library.clearTemporaryFiles(); message = "缓存已清理" }
             }
 
+            // MARK: 关于
             Section("关于") {
-                HStack { Text("版本"); Spacer(); Text("1.0").foregroundStyle(.secondary) }
+                HStack { Text("版本"); Spacer(); Text("1.1").foregroundStyle(.secondary) }
                 HStack { Text("加密"); Spacer(); Text("AES-256-GCM").foregroundStyle(.secondary) }
+                Button("清理播放缓存") { library.clearTemporaryFiles(); message = "缓存已清理" }
             }
         }
         .navigationTitle("设置")
+        .fileImporter(
+            isPresented: $showFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { library.authorizeFolder(url) }
+            case .failure(let error):
+                library.errorMessage = error.localizedDescription
+            }
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
-        )) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(message ?? "")
-        }
+        )) { Button("好", role: .cancel) {} } message: { Text(message ?? "") }
     }
 
     private func icon(for mode: ThemeMode) -> String {
@@ -114,24 +136,10 @@ struct SettingsView: View {
     private func changePassword() {
         do {
             try crypto.changePassword(old: oldPassword, new: newPassword)
-            oldPassword = ""
-            newPassword = ""
+            oldPassword = ""; newPassword = ""
             message = "密码已修改"
         } catch {
             message = error.localizedDescription
-        }
-    }
-}
-
-private struct SliderRow: View {
-    let title: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text("\(title) \(value, specifier: "%.1f")")
-            Slider(value: $value, in: range, step: 0.1)
         }
     }
 }

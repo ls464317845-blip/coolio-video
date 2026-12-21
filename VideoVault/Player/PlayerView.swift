@@ -10,19 +10,23 @@ enum PanAxis {
 }
 
 /// 承载 AVPlayerLayer 的 UIView，负责原始手势识别。
+/// 统一使用"从起点开始的累计位移"作为手势量，使亮度/音量/进度三者手感一致。
 final class PlayerLayerView: UIView {
     let playerLayer = AVPlayerLayer()
 
     var onTap: (() -> Void)?
     var onDoubleTap: (() -> Void)?
     var onPanBegan: ((PanAxis) -> Void)?
-    var onPanChanged: ((PanAxis, CGFloat) -> Void)?  // 归一化增量 [-1, 1]
+    var onPanProgress: ((PanAxis, CGFloat) -> Void)?   // 归一化累计位移：上滑/右滑为正
     var onPanEnded: (() -> Void)?
     var onPinch: ((CGFloat) -> Void)?
 
     private var panAxis: PanAxis?
     private var panStart: CGPoint = .zero
-    private var lastPanValue: CGFloat = 0
+    private var startValue: CGFloat = 0
+
+    /// 由外部注入起点处的当前值（亮度/音量/进度秒），保证绝对调节、手感线性一致
+    var baselineProvider: ((PanAxis) -> CGFloat)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -56,13 +60,8 @@ final class PlayerLayerView: UIView {
         playerLayer.frame = bounds
     }
 
-    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        onTap?()
-    }
-
-    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        onDoubleTap?()
-    }
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) { onTap?() }
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) { onDoubleTap?() }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         let location = gesture.location(in: self)
@@ -73,35 +72,34 @@ final class PlayerLayerView: UIView {
         switch gesture.state {
         case .began:
             panStart = location
-            lastPanValue = 0
-            // 依据起点区域预设轴向，水平滑动优先判定为 seek
-            if location.x < w * 0.28 {
+            // 起点区域决定轴向；水平滑动优先判定为 seek
+            if location.x < w * 0.32 {
                 panAxis = .brightness
-            } else if location.x > w * 0.72 {
+            } else if location.x > w * 0.68 {
                 panAxis = .volume
             } else {
                 panAxis = .seek
             }
-            onPanBegan?(panAxis ?? .seek)
+            if let axis = panAxis {
+                startValue = baselineProvider?(axis) ?? 0
+                onPanBegan?(axis)
+            }
 
         case .changed:
             guard let axis = panAxis else { return }
-            let value: CGFloat
+            // 累计位移归一化：垂直按屏高、水平按屏宽，上滑和右滑为正
+            let progress: CGFloat
             switch axis {
             case .brightness, .volume:
-                // 上滑为正，代表增大
-                value = -translation.y / h
+                progress = -translation.y / h * 2.2   // 提高灵敏度
             case .seek:
-                value = translation.x / w
+                progress = translation.x / w * 2.2
             }
-            let delta = value - lastPanValue
-            lastPanValue = value
-            onPanChanged?(axis, delta)
+            onPanProgress?(axis, startValue + progress)
 
         case .ended, .cancelled:
             onPanEnded?()
             panAxis = nil
-            lastPanValue = 0
 
         default:
             break
@@ -118,10 +116,7 @@ final class PlayerLayerView: UIView {
 extension PlayerLayerView: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        // 允许缩放与其它手势共存
-        if gestureRecognizer is UIPinchGestureRecognizer || other is UIPinchGestureRecognizer {
-            return true
-        }
+        if gestureRecognizer is UIPinchGestureRecognizer || other is UIPinchGestureRecognizer { return true }
         return false
     }
 }
@@ -132,9 +127,10 @@ struct PlayerView: UIViewRepresentable {
     var onTap: (() -> Void)?
     var onDoubleTap: (() -> Void)?
     var onPanBegan: ((PanAxis) -> Void)?
-    var onPanChanged: ((PanAxis, CGFloat) -> Void)?
+    var onPanProgress: ((PanAxis, CGFloat) -> Void)?
     var onPanEnded: (() -> Void)?
     var onPinch: ((CGFloat) -> Void)?
+    var baselineProvider: ((PanAxis) -> CGFloat)?
     var onLayerReady: ((AVPlayerLayer) -> Void)?
 
     func makeUIView(context: Context) -> PlayerLayerView {
@@ -149,8 +145,9 @@ struct PlayerView: UIViewRepresentable {
         uiView.onTap = onTap
         uiView.onDoubleTap = onDoubleTap
         uiView.onPanBegan = onPanBegan
-        uiView.onPanChanged = onPanChanged
+        uiView.onPanProgress = onPanProgress
         uiView.onPanEnded = onPanEnded
         uiView.onPinch = onPinch
+        uiView.baselineProvider = baselineProvider
     }
 }
