@@ -93,7 +93,7 @@ struct SettingsView: View {
             Section {
                 Toggle("切到后台自动画中画", isOn: $settings.autoPiPInBackground)
                 Toggle("自动隐藏控制层", isOn: $settings.autoHideControls)
-                Toggle("隐藏控制层后显示时间信息", isOn: $settings.showMiniStatusBar)
+                Toggle("竖屏显示状态栏", isOn: $settings.showStatusBarInPortrait)
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("循环播放", isOn: $settings.loopPlayback)
                 VStack(alignment: .leading) {

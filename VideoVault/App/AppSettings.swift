@@ -7,8 +7,8 @@ final class AppSettings: ObservableObject {
     /// 播放中回到桌面 / 切到后台时自动进入画中画（返回按钮不会进入画中画）
     @AppStorage("vv.autoPiPInBackground") var autoPiPInBackground: Bool = true
     @AppStorage("vv.autoHideControls") var autoHideControls: Bool = true
-    /// 控制层隐藏后，顶部仍显示精简进度条与系统状态栏（电池/时间）
-    @AppStorage("vv.showMiniStatusBar") var showMiniStatusBar: Bool = true
+    /// 竖屏时显示系统状态栏（开启后隐藏控制层时不再显示时间信息）
+    @AppStorage("vv.showStatusBarInPortrait") var showStatusBarInPortrait: Bool = true
     /// 长按播放键的快播倍率
     @AppStorage("vv.longPressSpeed") var longPressSpeed: Double = 3.0
     @AppStorage("vv.defaultSpeed") var defaultSpeed: Double = 1.0

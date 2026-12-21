@@ -53,9 +53,16 @@ struct PlayerScreen: View {
     /// 长按结束后的标志复位 token（避免长按后系统不再补发 tap 导致下次点击被吞）
     @State private var longPressToken = 0
 
-    /// 是否显示系统状态栏：设置开启且控制层隐藏且未锁定时显示
+    /// 是否显示系统状态栏：仅在竖屏、设置开启、控制层隐藏且未锁定时显示
     private var showSystemStatusBar: Bool {
-        settings.showMiniStatusBar && !model.showControls && !model.isLocked
+        guard !model.showControls, !model.isLocked else { return false }
+        return settings.showStatusBarInPortrait && !isLandscape
+    }
+
+    /// 是否显示角落时间信息：竖屏显示状态栏时不显示；竖屏关闭状态栏时显示；横屏隐藏控制层后仍显示
+    private var showTimeInfo: Bool {
+        if !isLandscape { return !settings.showStatusBarInPortrait }
+        return true
     }
 
     init(item: VideoItem, onExit: @escaping () -> Void) {
@@ -106,7 +113,7 @@ struct PlayerScreen: View {
             } else if model.showControls {
                 controlsOverlay
                     .transition(.opacity)
-            } else if settings.showMiniStatusBar {
+            } else if showTimeInfo {
                 // 控制层隐藏后：左上角「剩余/总时长」，右上角显示当前时间（MX Player 风格）
                 hiddenInfoOverlay
                     .allowsHitTesting(false)
@@ -269,14 +276,6 @@ struct PlayerScreen: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button { lockScreen() } label: {
-                Image(systemName: "lock.open")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay { Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6) }
-            }
-            .accessibilityLabel("锁定控制层")
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
@@ -618,8 +617,13 @@ struct PlayerScreen: View {
         }
         ensurePiPAttached()
         pip.start(restoreItem: currentItem, pauseOnFailure: false)
-        flashHUD("正在进入画中画…", icon: "pip.enter")
-        scheduleHideControls()
+        // 启动画中画后关闭播放页回到视频列表，画中画继续播放；
+        // iOS 不允许 App 主动切到主屏幕，用户上滑回桌面即可看到画中画。
+        saveProgressNow()
+        saveTransform()
+        restoreLongPressSpeed()
+        onExit()
+        dismiss()
     }
 
     // MARK: - 播放进度
