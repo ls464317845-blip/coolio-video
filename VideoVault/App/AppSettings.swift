@@ -9,6 +9,8 @@ final class AppSettings: ObservableObject {
     @AppStorage("vv.autoHideControls") var autoHideControls: Bool = true
     /// 控制层隐藏后，顶部仍显示精简进度条与系统状态栏（电池/时间）
     @AppStorage("vv.showMiniStatusBar") var showMiniStatusBar: Bool = true
+    /// 长按播放键的快播倍率
+    @AppStorage("vv.longPressSpeed") var longPressSpeed: Double = 3.0
     @AppStorage("vv.defaultSpeed") var defaultSpeed: Double = 1.0
     @AppStorage("vv.rememberProgress") var rememberProgress: Bool = true
     @AppStorage("vv.loopPlayback") var loopPlayback: Bool = false

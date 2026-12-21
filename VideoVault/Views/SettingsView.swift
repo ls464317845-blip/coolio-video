@@ -101,13 +101,21 @@ struct SettingsView: View {
             Section {
                 Toggle("切到后台自动画中画", isOn: $settings.autoPiPInBackground)
                 Toggle("自动隐藏控制层", isOn: $settings.autoHideControls)
-                Toggle("隐藏控制层后显示底部进度条", isOn: $settings.showMiniStatusBar)
+                Toggle("隐藏控制层后显示时间信息", isOn: $settings.showMiniStatusBar)
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("循环播放", isOn: $settings.loopPlayback)
                 VStack(alignment: .leading) {
                     Text("默认倍速：\(formatSpeed(settings.defaultSpeed))x")
                     Slider(value: $settings.defaultSpeed, in: 0.5...3.0, step: 0.25)
                 }
+                Picker("长按快进倍率", selection: $settings.longPressSpeed) {
+                    ForEach([1.5, 2.0, 2.5, 3.0, 4.0], id: \.self) { value in
+                        Text("\(formatSpeed(value))x").tag(value)
+                    }
+                }
+                Text("长按播放键即以此倍率快播，屏幕上有角标与高亮提示，松开恢复原速。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Button {
                     progress.clearAll()
                     message = "已清除全部播放记录"
@@ -120,7 +128,7 @@ struct SettingsView: View {
             } header: {
                 Text("播放与进度")
             } footer: {
-                Text("播放时回到桌面自动进入画中画；点返回只退出播放。画中画还原会保持缩放、平移、亮度、音量与横竖屏。长按播放键可临时 3x 快播。手势：左侧上下调亮度、右侧上下调音量、左右横滑进度、双指缩放/移动画面、双击播放暂停。")
+                Text("播放时回到桌面自动进入画中画；点返回只退出播放。画中画还原会保持缩放、平移、亮度、音量与横竖屏。隐藏控制层后左上角显示剩余/总时长、右上角显示当前时间。长按播放键临时快播（倍率可在上方可设）。手势：左侧上下调亮度、右侧上下调音量、左右横滑进度、双指缩放/移动画面、双击播放暂停。")
             }
 
             // MARK: 关于

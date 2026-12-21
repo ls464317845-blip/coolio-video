@@ -103,8 +103,8 @@ struct PlayerScreen: View {
                 controlsOverlay
                     .transition(.opacity)
             } else if settings.showMiniStatusBar {
-                // 控制层隐藏后：顶部保留精简进度条 + 系统状态栏（电池/时间）
-                miniStatusBar
+                // 控制层隐藏后：左上角「剩余/总时长」，右上角显示当前时间（MX Player 风格）
+                hiddenInfoOverlay
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -255,77 +255,98 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 屏幕下方的播放控制（MX Player 风格）：快退 / 播放暂停（长按倍速）/ 快进
+    /// 屏幕下方操作栏（MX Player 布局，参考用户截图）：
+    /// 左下角 复位+锁定 ｜ 中间 快退/播放暂停(长按倍速)/快进/选集 ｜ 右下角 倍速/比例/横竖屏/画中画
     private var transportControls: some View {
-        HStack(spacing: 44) {
-            Button {
+        HStack(spacing: 0) {
+            // 左下角：复位在锁定左侧
+            CompactToolButton(icon: "arrow.counterclockwise", tint: .white) { resetTransform() }
+            CompactToolButton(icon: model.isLocked ? "lock.fill" : "lock.open", tint: .white) { lockScreen() }
+
+            Spacer(minLength: 2)
+
+            // 中间：快退 / 播放暂停（长按倍速）/ 快进 / 选集（暂停右侧）
+            CompactToolButton(icon: "gobackward.10", tint: .white) {
                 model.skip(-10)
                 flashHUD("快退 10 秒", icon: "gobackward.10")
                 scheduleHideControls()
-            } label: {
-                Image(systemName: "gobackward.10")
-                    .font(.system(size: 24, weight: .semibold))
-                    .frame(width: 50, height: 50)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
             }
-
-            // 单击播放/暂停；长按临时倍速播放，松开恢复原速
-            Button {
-                if !didTriggerLongPress {
-                    model.togglePlay()
-                    scheduleHideControls()
-                }
-                didTriggerLongPress = false
-            } label: {
-                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 26, weight: .bold))
-                    .offset(x: model.isPlaying ? 0 : 2)
-                    .frame(width: 64, height: 64)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay {
-                        Circle().strokeBorder(
-                            isLongPressSpeed ? DS.accent.opacity(0.9) : Color.white.opacity(0.24),
-                            lineWidth: isLongPressSpeed ? 2 : 0.8
-                        )
-                    }
-                    .scaleEffect(isLongPressSpeed ? 1.06 : 1.0)
-                    .animation(.easeInOut(duration: 0.12), value: isLongPressSpeed)
-            }
-            .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
-                if !pressing {
-                    // 松手：结束长按倍速（仅在长按真正成立后生效）
-                    finishLongPressSpeed()
-                }
-            }, perform: {
-                // 长按成立：进入临时倍速
-                startLongPressSpeed()
-            })
-
-            Button {
+            playPauseButton
+            CompactToolButton(icon: "goforward.10", tint: .white) {
                 model.skip(10)
                 flashHUD("快进 10 秒", icon: "goforward.10")
                 scheduleHideControls()
-            } label: {
-                Image(systemName: "goforward.10")
-                    .font(.system(size: 24, weight: .semibold))
-                    .frame(width: 50, height: 50)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
             }
+            CompactToolButton(icon: "list.bullet", tint: .white) { showEpisodes = true }
+
+            Spacer(minLength: 2)
+
+            // 右下角：倍速 / 画面比例 / 横竖屏 / 画中画
+            CompactToolButton(icon: "speedometer", title: formatSpeed(model.speed), tint: .white) { showSpeedMenu = true }
+            CompactToolButton(icon: currentFill.icon, tint: .white) { cycleFillMode() }
+            CompactToolButton(
+                icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
+                tint: .white
+            ) { toggleOrientation() }
+            CompactToolButton(icon: "pip.enter", tint: pip.isActive ? DS.accent : .white) { enterPiPManually() }
         }
         .foregroundStyle(.white)
-        .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
         .padding(.top, 2)
     }
 
-    /// 长按成立：临时以 3x 播放，并标记本次为长按以免松手误触播放/暂停。
+    /// 播放/暂停键：单击切换播放；长按临时倍速并给出明显 UI 反馈（放大、描边、倍率角标）。
+    private var playPauseButton: some View {
+        Button {
+            if !didTriggerLongPress {
+                model.togglePlay()
+                scheduleHideControls()
+            }
+            didTriggerLongPress = false
+        } label: {
+            ZStack {
+                Image(systemName: isLongPressSpeed ? "forward.fill" : (model.isPlaying ? "pause.fill" : "play.fill"))
+                    .font(.system(size: 22, weight: .bold))
+                    .offset(x: (!isLongPressSpeed && !model.isPlaying) ? 2 : 0)
+                // 长按倍率角标
+                if isLongPressSpeed {
+                    Text("\(formatSpeed(settings.longPressSpeed))x")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(DS.accent, in: Capsule())
+                        .offset(x: 16, y: -16)
+                }
+            }
+            .frame(width: 46, height: 46)
+            .background(isLongPressSpeed ? DS.accent.opacity(0.35) : Color.white.opacity(0.14), in: Circle())
+            .overlay {
+                Circle().strokeBorder(
+                    isLongPressSpeed ? DS.accent : Color.white.opacity(0.35),
+                    lineWidth: isLongPressSpeed ? 2.5 : 1
+                )
+            }
+            .scaleEffect(isLongPressSpeed ? 1.18 : 1.0)
+            .shadow(color: isLongPressSpeed ? DS.accent.opacity(0.6) : .clear, radius: 10)
+            .animation(.easeInOut(duration: 0.12), value: isLongPressSpeed)
+        }
+        .buttonStyle(.plain)
+        .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
+            if !pressing {
+                finishLongPressSpeed()
+            }
+        }, perform: {
+            startLongPressSpeed()
+        })
+    }
+
+    /// 长按成立：临时以设置倍率播放，并标记本次为长按以免松手误触播放/暂停。
     private func startLongPressSpeed() {
         didTriggerLongPress = true
         speedBeforeLongPress = model.speed
         isLongPressSpeed = true
-        model.setSpeed(3.0)
-        flashHUD("3x 快播（松开恢复）", icon: "forward.fill", autoHide: 6.0)
+        model.setSpeed(settings.longPressSpeed)
+        flashHUD("\(formatSpeed(settings.longPressSpeed))x 快播（松开恢复）", icon: "forward.fill", autoHide: 6.0)
     }
 
     /// 松手：结束长按倍速并恢复原速。
@@ -344,33 +365,38 @@ struct PlayerScreen: View {
         }
     }
 
-    /// 控制层隐藏后：屏幕底部一条极简进度条 + 时间（MX Player 风格，无遮罩面板）。
-    /// 用 maxHeight: .infinity + bottom 让它贴底，而不是停在 ZStack 正中。
-    private var miniStatusBar: some View {
+    /// 控制层隐藏后的信息层：左上角「剩余 / 总时长」，右上角显示当前时间。
+    ///  MX Player 打开「显示剩余时间」后，点时间文字可在已播放/剩余间切换；这里固定显示剩余。
+    private var hiddenInfoOverlay: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                Text(formatTime(model.currentTime))
-                    .font(.caption2.weight(.semibold)).monospacedDigit()
-                    .frame(width: 46, alignment: .leading)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.30))
-                        Capsule().fill(DS.accent)
-                            .frame(width: max(0, geo.size.width * progressFraction))
-                    }
+            HStack(alignment: .top) {
+                // 左上：剩余时长 / 总时长
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("-\(formatTime(remainingTime)) / \(formatTime(model.duration))")
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    Text("剩余 / 总时长")
+                        .font(.caption2).opacity(0.75)
                 }
-                .frame(height: 3)
-                Text(formatTime(model.duration))
-                    .font(.caption2.weight(.semibold)).monospacedDigit()
-                    .frame(width: 46, alignment: .trailing)
+                Spacer(minLength: 12)
+                // 右上：当前播放时间
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(formatTime(model.currentTime))
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    Text("当前时间")
+                        .font(.caption2).opacity(0.75)
+                }
             }
             .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
+            .shadow(color: .black.opacity(0.8), radius: 4, y: 1)
+            .padding(.horizontal, 16)
+            .padding(.top, showSystemStatusBar ? 44 : 12)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var remainingTime: Double {
+        max(0, model.duration - model.currentTime)
     }
 
     private var progressFraction: CGFloat {
@@ -379,32 +405,7 @@ struct PlayerScreen: View {
     }
 
     private var bottomPanel: some View {
-        VStack(spacing: 6) {
-            // MX Player 式工具栏：功能直接可点，无面板遮罩
-            HStack(spacing: 2) {
-                PlayerToolButton(icon: "speedometer", title: "\(formatSpeed(model.speed))x") {
-                    showSpeedMenu = true
-                }
-                PlayerToolButton(icon: "list.bullet", title: "选集") {
-                    showEpisodes = true
-                }
-                PlayerToolButton(icon: currentFill.icon, title: currentFill.shortTitle) {
-                    cycleFillMode()
-                }
-                PlayerToolButton(
-                    icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
-                    title: isLandscape ? "竖屏" : "横屏"
-                ) {
-                    toggleOrientation()
-                }
-                PlayerToolButton(icon: "pip.enter", title: pip.isActive ? "画中画中" : "画中画", highlighted: pip.isActive) {
-                    enterPiPManually()
-                }
-                PlayerToolButton(icon: "arrow.counterclockwise", title: "复位") {
-                    resetTransform()
-                }
-            }
-
+        VStack(spacing: 10) {
             // 进度条：当前时间 + 拖动 + 总时长（贴底）
             HStack(spacing: 10) {
                 Text(formatTime(model.currentTime))
@@ -426,11 +427,11 @@ struct PlayerScreen: View {
                     .frame(width: 46, alignment: .trailing)
             }
 
-            // MX Player 布局：播放控制（快退 / 播放暂停 / 快进）置于最底部
+            // 操作栏：复位/锁定（左）｜ 播放控制+选集（中）｜ 倍速/比例/横竖屏/画中画（右）
             transportControls
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.top, 26)
         .padding(.bottom, 10)
         // MX Player 风格：仅底部细渐变保护文字，画面主体清晰，不用遮罩面板
@@ -807,37 +808,28 @@ struct PlayerScreen: View {
 
 // MARK: - 子组件
 
-private struct PlayerToolButton: View {
+/// 紧凑图标按钮： MX Player 底部操作栏使用（可带小标题，如倍速的「2x」）
+private struct CompactToolButton: View {
     let icon: String
-    let title: String
-    let highlighted: Bool
+    var title: String? = nil
+    var tint: Color = .white
     let action: () -> Void
-
-    init(icon: String, title: String, highlighted: Bool = false, action: @escaping () -> Void) {
-        self.icon = icon
-        self.title = title
-        self.highlighted = highlighted
-        self.action = action
-    }
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 1) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(height: 20)
-                Text(title)
-                    .font(.system(size: 10, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 34, height: 26)
+                if let title {
+                    Text(title)
+                        .font(.system(size: 9, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .foregroundStyle(highlighted ? DS.accent : Color.white)
-            .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(highlighted ? Color.white.opacity(0.18) : Color.clear)
-            }
+            .frame(minWidth: 34)
+            .foregroundStyle(tint)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
