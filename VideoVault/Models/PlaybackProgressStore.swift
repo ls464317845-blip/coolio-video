@@ -21,7 +21,7 @@ final class PlaybackProgressStore: ObservableObject {
     @Published private(set) var records: [String: PlaybackRecord] = [:]
 
     private let storageKey = "vv.playbackProgress.v2"
-    private let saveQueue = DispatchQueue(label: "com.coolio.player.progress", qos: .utility)
+    private let saveQueue = DispatchQueue(label: "com.coolio.xsplayer.progress", qos: .utility)
     private var pendingSave: DispatchWorkItem?
 
     private init() {

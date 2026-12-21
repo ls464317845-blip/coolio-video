@@ -51,7 +51,7 @@ final class VideoLibrary: ObservableObject {
     private var resolvedFolderURLs: [UUID: URL] = [:]
 
     // 后台扫描状态（仅在主线程访问）
-    private let scanQueue = DispatchQueue(label: "com.coolio.player.library.scan", qos: .userInitiated)
+    private let scanQueue = DispatchQueue(label: "com.coolio.xsplayer.library.scan", qos: .userInitiated)
     private var isScanning = false
     private var needsRescan = false
 
@@ -381,56 +381,72 @@ final class VideoLibrary: ObservableObject {
         return list
     }
 
-    /// 平铺所有「含视频」的文件夹（跨来源），不再逐层点击进入。
-    /// 每个含视频的目录生成一条记录，name 为相对路径（根目录用来源名）。
+    /// 文件夹列表：平铺所有「直接含视频」的目录（跨来源、不逐层嵌套）。
+    /// 例如 Videos/download 下直接有 1 个视频、并有两个子文件夹各 1 个视频时，
+    /// 列表平铺为 download（1 个视频）、文件夹1（1 个视频）、文件夹2（1 个视频）三行；
+    /// name 只显示文件夹自己的名字，计数/大小只算直属视频，和点进去看到的列表完全一致。
     func allVideoFolders() -> [MediaFolder] {
-        var result: [MediaFolder] = []
-        var seen = Set<String>()
+        // 按「来源 + 所在目录」聚合直属视频
+        var buckets: [String: (source: VideoSource, dir: String, items: [VideoItem])] = [:]
+        var order: [String] = []
         for item in plainVideos {
-            let dir = item.directoryPath
-            let key = item.source.key + "|" + dir
-            if seen.contains(key) { continue }
-            seen.insert(key)
-
-            let all = pool(for: item.source)
-            let members: [VideoItem]
-            if dir.isEmpty {
-                members = all
-            } else {
-                let prefix = dir + "/"
-                members = all.filter { $0.directoryPath == dir || $0.directoryPath.hasPrefix(prefix) }
+            let key = item.source.key + "|" + item.directoryPath
+            if buckets[key] == nil {
+                buckets[key] = (item.source, item.directoryPath, [])
+                order.append(key)
             }
+            buckets[key]?.items.append(item)
+        }
+
+        var result: [MediaFolder] = []
+        for key in order {
+            guard let bucket = buckets[key] else { continue }
+            let dir = bucket.dir
             let displayName: String
             if dir.isEmpty {
-                switch item.source {
+                switch bucket.source {
                 case .own: displayName = "我的视频"
                 case .authorized(let id):
                     displayName = authorizedFolders.first(where: { $0.id == id })?.name ?? "授权文件夹"
                 case .vault: displayName = "私密"
                 }
             } else {
-                displayName = dir
+                displayName = (dir as NSString).lastPathComponent
             }
+            let members = bucket.items
             result.append(MediaFolder(
                 id: key,
                 name: displayName,
                 path: dir,
-                source: item.source,
+                source: bucket.source,
                 videoCount: members.count,
                 totalSize: members.reduce(Int64(0)) { $0 + $1.size },
                 latestDate: members.map { $0.createdAt }.max() ?? Date(timeIntervalSince1970: 0)
             ))
         }
+
+        // 授权文件夹即使暂时没有直属视频也保留一行，方便在列表里管理 / 移除授权
+        for folder in authorizedFolders {
+            let key = VideoSource.authorized(folder.id).key + "|"
+            if buckets[key] == nil {
+                result.append(MediaFolder(
+                    id: key,
+                    name: folder.name,
+                    path: "",
+                    source: .authorized(folder.id),
+                    videoCount: 0,
+                    totalSize: 0,
+                    latestDate: Date(timeIntervalSince1970: 0)
+                ))
+            }
+        }
         return result
     }
 
-    /// 某个文件夹（含其所有子目录）里的全部视频。
+    /// 某个文件夹【直属】的视频：不含子文件夹（子文件夹会作为独立一行出现在文件夹列表里）。
     func videosInFolder(source: VideoSource, path: String) -> [VideoItem] {
         let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let all = pool(for: source)
-        if normalized.isEmpty { return all }
-        let prefix = normalized + "/"
-        return all.filter { $0.directoryPath == normalized || $0.directoryPath.hasPrefix(prefix) }
+        return pool(for: source).filter { $0.directoryPath == normalized }
     }
 
     private func folderSummary(source: VideoSource, at path: String, name: String) -> MediaFolder {
@@ -535,6 +551,40 @@ final class VideoLibrary: ObservableObject {
     /// 移入私密文件夹：加密写入隐藏目录后【真正删除原位置明文】。
     /// 删除失败会回滚密文并抛错，保证本地文件夹里不会残留可播放的明文副本。
     func moveToVault(_ item: VideoItem) throws {
+        try moveToVaultCore(item)
+        if Thread.isMainThread {
+            plainVideos.removeAll { $0.id == item.id }
+        }
+        refresh()
+    }
+
+    /// 批量移入私密文件夹（长按文件夹 / 多选批量）：逐个加密并删除原文件，全部结束后只刷新一次。
+    /// 某个文件失败不影响其余文件；返回成功/失败数量与首个错误描述。
+    @discardableResult
+    func moveToVaultBatch(_ items: [VideoItem]) -> (moved: Int, failed: Int, firstError: String?) {
+        var movedIDs = Set<String>()
+        var moved = 0
+        var failed = 0
+        var firstError: String?
+        for item in items where !item.isEncrypted {
+            do {
+                try moveToVaultCore(item)
+                movedIDs.insert(item.id)
+                moved += 1
+            } catch {
+                failed += 1
+                if firstError == nil { firstError = error.localizedDescription }
+            }
+        }
+        if Thread.isMainThread, !movedIDs.isEmpty {
+            plainVideos.removeAll { movedIDs.contains($0.id) }
+        }
+        if moved > 0 || failed > 0 { refresh() }
+        return (moved: moved, failed: failed, firstError: firstError)
+    }
+
+    /// 单个视频移入私密的执行体（不更新内存列表、不触发刷新）。
+    private func moveToVaultCore(_ item: VideoItem) throws {
         guard !item.isEncrypted else { return }
         guard let src = sourceURL(for: item) else { throw VaultError.fileNotFound }
         let didAccess = src.startAccessingSecurityScopedResource()
@@ -556,11 +606,6 @@ final class VideoLibrary: ObservableObject {
         // 记录原始位置，移出时精确还原（含子目录 / 授权文件夹）
         vaultOrigins[encName] = VaultOrigin(source: item.source, relativePath: item.relativePath, name: item.name)
         persistVaultOrigins()
-        // 立即从本地列表移除，避免后台扫描完成前出现残留一帧
-        if Thread.isMainThread {
-            plainVideos.removeAll { $0.id == item.id }
-        }
-        refresh()
     }
 
     /// 移出私密文件夹：解密后还原到移入前的原始路径。
@@ -644,16 +689,35 @@ final class VideoLibrary: ObservableObject {
     // MARK: - 删除
 
     func delete(_ item: VideoItem) {
-        if let url = sourceURL(for: item) {
-            let didAccess = url.startAccessingSecurityScopedResource()
-            try? fm.removeItem(at: url)
-            if didAccess { url.stopAccessingSecurityScopedResource() }
-        }
+        deleteCore(item)
         if Thread.isMainThread {
             plainVideos.removeAll { $0.id == item.id }
             vaultVideos.removeAll { $0.id == item.id }
         }
         refresh()
+    }
+
+    /// 批量删除（多选）：逐个删除后只刷新一次。
+    func deleteBatch(_ items: [VideoItem]) {
+        guard !items.isEmpty else { return }
+        var ids = Set<String>()
+        for item in items {
+            deleteCore(item)
+            ids.insert(item.id)
+        }
+        if Thread.isMainThread {
+            plainVideos.removeAll { ids.contains($0.id) }
+            vaultVideos.removeAll { ids.contains($0.id) }
+        }
+        refresh()
+    }
+
+    private func deleteCore(_ item: VideoItem) {
+        if let url = sourceURL(for: item) {
+            let didAccess = url.startAccessingSecurityScopedResource()
+            try? fm.removeItem(at: url)
+            if didAccess { url.stopAccessingSecurityScopedResource() }
+        }
     }
 
     func deleteAll(inVault: Bool) {
@@ -677,6 +741,21 @@ final class VideoLibrary: ObservableObject {
         case .vault:
             return vaultURL.appendingPathComponent(item.relativePath)
         }
+    }
+
+    /// 按稳定 ID 查找视频（本地列表优先，其次私密列表）；供「继续播放」恢复上次播放的视频。
+    func video(withID id: String) -> VideoItem? {
+        if let item = plainVideos.first(where: { $0.id == id }) { return item }
+        if let item = vaultVideos.first(where: { $0.id == id }) { return item }
+        // 兜底：私密记录的 ID 与当前密文文件名写法不一致时，按文件名匹配唯一项
+        if id.hasPrefix("vault|") {
+            let file = String(id.dropFirst("vault|".count))
+            let base = (file as NSString).lastPathComponent
+            let plainBase = base.hasSuffix(".vvenc") ? String(base.dropLast(6)) : base
+            let matches = vaultVideos.filter { $0.relativePath == file || $0.name == plainBase || $0.name == base }
+            if matches.count == 1 { return matches[0] }
+        }
+        return nil
     }
 
     /// 生成可播放的临时 URL；私密视频会解密到临时目录，播放页退出时必须调用 removeTemporaryFile 删除。

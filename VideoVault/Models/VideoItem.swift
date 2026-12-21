@@ -61,18 +61,26 @@ struct VideoGroup: Identifiable, Hashable {
     var items: [VideoItem]
 }
 
-/// 文件浏览器里的一个文件夹节点（递归扫描结果聚合而成）。
+/// 文件夹列表 / 文件夹页里的一个文件夹节点。
+/// 列表平铺所有「直接含视频」的目录：`name` 只显示文件夹自己的名字（如 download、文件夹1），
+/// `videoCount` / `totalSize` 仅统计该目录下的直属视频，与点进去看到的列表一致。
 struct MediaFolder: Identifiable, Hashable {
     let id: String
     let name: String
     let path: String            // 相对于来源根目录的路径，根目录为 ""
     let source: VideoSource
-    let videoCount: Int         // 含所有子文件夹的递归数量
+    let videoCount: Int         // 该文件夹直属视频数量（不含子文件夹）
     let totalSize: Int64
     let latestDate: Date
 
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file)
+    }
+
+    /// 上级目录相对路径（根目录下的文件夹为空字符串），用于提示子文件夹来源。
+    var parentPath: String {
+        let parent = (path as NSString).deletingLastPathComponent
+        return parent == "." ? "" : parent
     }
 }
 

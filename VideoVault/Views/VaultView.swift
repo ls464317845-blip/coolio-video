@@ -201,10 +201,12 @@ struct VaultView: View {
     }
 }
 
-/// 长按移入私密文件夹时，若已锁定则先解锁再移动（需求 7）。
+/// 移入私密文件夹时若已锁定，先解锁再移动（支持单个视频、文件夹全部视频、多选批量）。
 struct MoveToPrivateSheet: View {
-    let item: VideoItem
-    let completion: (Bool) -> Void
+    let items: [VideoItem]
+    /// 顶部说明文字，例如视频名 / 「文件夹「download」」
+    let subtitle: String
+    let completion: (_ moved: Int, _ failed: Int, _ firstError: String?) -> Void
 
     @EnvironmentObject private var crypto: CryptoManager
     @EnvironmentObject private var library: VideoLibrary
@@ -212,11 +214,31 @@ struct MoveToPrivateSheet: View {
     @State private var password = ""
     @State private var moveError: String?
 
+    /// 单个视频（保持原有调用方式）
+    init(item: VideoItem, completion: @escaping (Bool) -> Void) {
+        self.items = [item]
+        self.subtitle = item.name
+        self.completion = { moved, _, _ in completion(moved > 0) }
+    }
+
+    /// 批量：文件夹下全部视频 / 多选视频
+    init(batch items: [VideoItem], subtitle: String,
+         completion: @escaping (_ moved: Int, _ failed: Int, _ firstError: String?) -> Void) {
+        self.items = items
+        self.subtitle = subtitle
+        self.completion = completion
+    }
+
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.orange)
             Text("移入私密文件夹").font(.headline)
-            Text("请先解锁：\(item.name)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if items.count > 1 {
+                Text("共 \(items.count) 个视频")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+            }
 
             if settings.unlockMethod == .faceID {
                 Button { Task { await faceAndMove() } } label: {
@@ -238,8 +260,12 @@ struct MoveToPrivateSheet: View {
     }
 
     private func doMove() {
-        do { try library.moveToVault(item); completion(true) }
-        catch { self.moveError = error.localizedDescription }
+        let result = library.moveToVaultBatch(items)
+        if result.moved > 0 {
+            completion(result.moved, result.failed, result.firstError)
+        } else {
+            moveError = result.firstError ?? "移入失败"
+        }
     }
 
     private func passwordAndMove() {

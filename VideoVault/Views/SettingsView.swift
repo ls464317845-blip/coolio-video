@@ -26,9 +26,6 @@ struct SettingsView: View {
                 )
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
-                Text("默认跟随系统，自动切换浅色/深色，也可手动指定。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             } header: {
                 Text("外观")
             }
@@ -62,8 +59,6 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("隐私保护")
-            } footer: {
-                Text("私密视频以 AES-256-GCM 加密保存，默认面容 ID 解锁，也可改用密码。")
             }
 
             // MARK: 文件夹
@@ -90,9 +85,6 @@ struct SettingsView: View {
                     library.refresh()
                     message = "已在后台刷新"
                 }
-                Text("App 自带文件夹：文件 App / 我的 iPhone / XSPlayer / Videos")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             } header: {
                 Text("文件夹")
             }
@@ -113,22 +105,14 @@ struct SettingsView: View {
                         Text("\(formatSpeed(value))x").tag(value)
                     }
                 }
-                Text("长按播放键即以此倍率快播，屏幕上有角标与高亮提示，松开恢复原速。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 Button {
                     progress.clearAll()
                     message = "已清除全部播放记录"
                 } label: {
                     Label("清除全部播放记录", systemImage: "clock.arrow.circlepath")
                 }
-                Text("每个视频的播放位置会自动保存，列表里显示进度，重新打开时从上次位置继续。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             } header: {
                 Text("播放与进度")
-            } footer: {
-                Text("播放时回到桌面自动进入画中画；点返回只退出播放。画中画还原会保持缩放、平移、亮度、音量与横竖屏。隐藏控制层后左上角显示剩余/总时长、右上角显示当前时间。长按播放键临时快播（倍率可在上方可设）。手势：左侧上下调亮度、右侧上下调音量、左右横滑进度、双指缩放/移动画面、双击播放暂停。")
             }
 
             // MARK: 关于
@@ -136,7 +120,7 @@ struct SettingsView: View {
                 HStack {
                     Text("版本")
                     Spacer()
-                    Text("1.4").foregroundStyle(.secondary)
+                    Text("1.5").foregroundStyle(.secondary)
                 }
                 HStack {
                     Text("加密")
@@ -198,8 +182,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("私密文件夹")
-        } footer: {
-            Text("点击进入私密文件夹：导入或管理加密视频。")
         }
     }
 
