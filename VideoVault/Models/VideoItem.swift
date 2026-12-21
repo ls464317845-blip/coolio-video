@@ -8,8 +8,10 @@ enum VideoSource: Codable, Hashable {
 }
 
 /// 一条视频记录。
+/// `id` 由「来源 + 相对路径」生成，刷新、重启后保持不变：
+/// 列表 diff 不会闪烁，播放进度 / 画面设置也能按视频稳定记忆。
 struct VideoItem: Identifiable, Hashable, Codable {
-    let id: UUID
+    let id: String
     let name: String
     let relativePath: String      // 相对其来源文件夹根目录的路径（可含子目录）
     let size: Int64
@@ -19,9 +21,18 @@ struct VideoItem: Identifiable, Hashable, Codable {
     let source: VideoSource
 
     var displayName: String { name }
-}
 
-extension VideoItem {
+    static func stableID(source: VideoSource, relativePath: String) -> String {
+        switch source {
+        case .own:
+            return "own|" + relativePath
+        case .authorized(let folderID):
+            return "auth|\(folderID.uuidString)|" + relativePath
+        case .vault:
+            return "vault|" + relativePath
+        }
+    }
+
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }

@@ -12,6 +12,7 @@
 		10921A4F0E48D6A6A8967050 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C648A5388DDEC4F29A2C7F1 /* AppSettings.swift */; };
 		79979A5201EE9D389CA2E5BC /* Enums.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87F9FF6B709F5D796D7ADFDB /* Enums.swift */; };
 		4AFC5C0220953FB208C8447E /* VideoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F8D0E6F40F2269F26C58274 /* VideoItem.swift */; };
+		14F6662EE65CF0E1729798AD /* PlaybackProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C34CE41D6EB2C77D7C2A4D5C /* PlaybackProgressStore.swift */; };
 		EAF97086D427FA27C752C6DA /* VideoLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35D0845B2F6BE0F35E78F25 /* VideoLibrary.swift */; };
 		3B475281AE809573FD6D812B /* CryptoManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F33768BE46DDE12C2091CD7 /* CryptoManager.swift */; };
 		78B483DFFBDB88665649B030 /* KeychainManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EBC8E8E14AF600B8DAA35BE /* KeychainManager.swift */; };
@@ -39,6 +40,7 @@
 		1C648A5388DDEC4F29A2C7F1 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppSettings.swift"; sourceTree = "<group>"; };
 		87F9FF6B709F5D796D7ADFDB /* Enums.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Enums.swift"; sourceTree = "<group>"; };
 		1F8D0E6F40F2269F26C58274 /* VideoItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoItem.swift"; sourceTree = "<group>"; };
+		C34CE41D6EB2C77D7C2A4D5C /* PlaybackProgressStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlaybackProgressStore.swift"; sourceTree = "<group>"; };
 		C35D0845B2F6BE0F35E78F25 /* VideoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoLibrary.swift"; sourceTree = "<group>"; };
 		7F33768BE46DDE12C2091CD7 /* CryptoManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CryptoManager.swift"; sourceTree = "<group>"; };
 		3EBC8E8E14AF600B8DAA35BE /* KeychainManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KeychainManager.swift"; sourceTree = "<group>"; };
@@ -102,6 +104,7 @@
 			children = (
 				87F9FF6B709F5D796D7ADFDB /* Enums.swift */,
 				1F8D0E6F40F2269F26C58274 /* VideoItem.swift */,
+				C34CE41D6EB2C77D7C2A4D5C /* PlaybackProgressStore.swift */,
 				C35D0845B2F6BE0F35E78F25 /* VideoLibrary.swift */,
 			);
 			path = "VideoVault/Models";
@@ -222,6 +225,7 @@
 				10921A4F0E48D6A6A8967050 /* AppSettings.swift in Sources */,
 				79979A5201EE9D389CA2E5BC /* Enums.swift in Sources */,
 				4AFC5C0220953FB208C8447E /* VideoItem.swift in Sources */,
+				14F6662EE65CF0E1729798AD /* PlaybackProgressStore.swift in Sources */,
 				EAF97086D427FA27C752C6DA /* VideoLibrary.swift in Sources */,
 				3B475281AE809573FD6D812B /* CryptoManager.swift in Sources */,
 				78B483DFFBDB88665649B030 /* KeychainManager.swift in Sources */,

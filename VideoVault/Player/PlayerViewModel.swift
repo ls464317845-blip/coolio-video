@@ -3,7 +3,7 @@ import AVFoundation
 import Combine
 import SwiftUI
 
-/// 播放器状态与逻辑，参考开源播放器（如 VLC / iina / KMPlayer）设计。
+/// 播放器状态与逻辑，参考开源播放器（VLC / Infuse / nPlayer）设计。
 final class PlayerViewModel: ObservableObject {
     let player = AVPlayer()
 
@@ -15,21 +15,38 @@ final class PlayerViewModel: ObservableObject {
     @Published var isLocked = false
     @Published var showControls = true
 
-    private var timeObserver: Any?
-    private var cancellables = Set<AnyCancellable>()
-    private var item: AVPlayerItem?
-    private var endObserver: NSObjectProtocol?
     var loopEnabled = false
+    /// 当前视频的稳定 ID（播放结束/切集时用于清除或写入播放进度）
+    var progressKey: String = ""
+    var onReachedEnd: (() -> Void)?
+
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var itemCancellables = Set<AnyCancellable>()
+    private var cancellables = Set<AnyCancellable>()
+    private var pendingSeek: Double?
 
     init() {
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self, self.loopEnabled else { return }
-            self.player.seek(to: .zero)
-            self.player.rate = Float(self.speed)
+        // 与系统播放状态保持同步（缓冲、被中断、自然播完都会回到 paused）
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self else { return }
+                if status == .playing {
+                    if !self.isPlaying { self.isPlaying = true }
+                } else if status == .paused {
+                    if self.isPlaying { self.isPlaying = false }
+                }
+            }
+            .store(in: &cancellables)
+
+        let interval = CMTime(value: 1, timescale: 4)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            guard let self else { return }
+            let t = CMTimeGetSeconds(time)
+            if t.isFinite, abs(t - self.currentTime) > 0.001 {
+                self.currentTime = t
+            }
         }
     }
 
@@ -38,39 +55,75 @@ final class PlayerViewModel: ObservableObject {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
     }
 
+    // MARK: - 加载
+
     func load(url: URL) {
+        // 清理上一条视频的监听，避免切集后叠加观察者
+        itemCancellables.removeAll()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        pendingSeek = nil
+        duration = 0
+        currentTime = 0
+        buffered = 0
+
         let item = AVPlayerItem(url: url)
-        self.item = item
+        player.automaticallyWaitsToMinimizeStalling = false
         player.replaceCurrentItem(with: item)
 
         item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] status in
-                guard status == .readyToPlay else { return }
+            .sink { [weak self, weak item] status in
+                guard let self, let item, status == .readyToPlay else { return }
                 let d = item.duration.seconds
-                self?.duration = d.isFinite ? d : 0
+                if d.isFinite, d > 0 { self.duration = d }
+                if let pending = self.pendingSeek {
+                    self.pendingSeek = nil
+                    self.applySeek(pending)
+                }
+                if self.isPlaying {
+                    self.player.rate = Float(self.speed)
+                }
             }
-            .store(in: &cancellables)
+            .store(in: &itemCancellables)
 
         item.publisher(for: \.loadedTimeRanges)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] ranges in
                 guard let range = ranges.first?.timeRangeValue else { return }
                 let end = CMTimeGetSeconds(CMTimeAdd(range.start, range.duration))
-                self?.buffered = end.isFinite ? end : 0
+                if end.isFinite { self?.buffered = end }
             }
-            .store(in: &cancellables)
+            .store(in: &itemCancellables)
 
-        let interval = CMTime(value: 1, timescale: 10)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            self?.currentTime = CMTimeGetSeconds(time)
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            if self.loopEnabled {
+                self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+                self.player.playImmediately(atRate: Float(self.speed))
+            } else {
+                self.isPlaying = false
+                if self.duration > 0 { self.currentTime = self.duration }
+                self.onReachedEnd?()
+            }
         }
     }
 
+    // MARK: - 播放控制
+
     func play() {
-        player.rate = Float(speed)
-        player.play()
         isPlaying = true
+        if speed == 1.0 {
+            player.play()
+        } else {
+            player.playImmediately(atRate: Float(speed))
+        }
     }
 
     func pause() {
@@ -82,10 +135,23 @@ final class PlayerViewModel: ObservableObject {
         if isPlaying { pause() } else { play() }
     }
 
+    /// 跳转；即使视频尚未 ready（duration 未知）也会记住目标位置，ready 后自动应用。
     func seek(to seconds: Double) {
-        guard duration > 0 else { return }
-        let clamped = min(max(0, seconds), duration)
-        let time = CMTime(value: Int64(clamped * 1000), timescale: 1000)
+        let target = max(0, seconds)
+        if duration > 0 {
+            let clamped = min(target, duration)
+            pendingSeek = nil
+            currentTime = clamped
+            applySeek(clamped)
+        } else {
+            pendingSeek = target
+            currentTime = target
+            applySeek(target)
+        }
+    }
+
+    private func applySeek(_ seconds: Double) {
+        let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
@@ -95,7 +161,9 @@ final class PlayerViewModel: ObservableObject {
 
     func setSpeed(_ value: Double) {
         speed = value
-        if isPlaying { player.rate = Float(value) }
+        if isPlaying {
+            player.rate = Float(value)
+        }
     }
 
     func rewindToStart() {
@@ -104,6 +172,7 @@ final class PlayerViewModel: ObservableObject {
 
     func stop() {
         player.pause()
+        isPlaying = false
         player.replaceCurrentItem(with: nil)
     }
 }

@@ -12,6 +12,7 @@ SWIFT_FILES = [
     "App/AppSettings.swift",
     "Models/Enums.swift",
     "Models/VideoItem.swift",
+    "Models/PlaybackProgressStore.swift",
     "Models/VideoLibrary.swift",
     "Crypto/CryptoManager.swift",
     "Crypto/KeychainManager.swift",
@@ -20,11 +21,16 @@ SWIFT_FILES = [
     "Player/PlayerViewModel.swift",
     "Player/PlayerView.swift",
     "Player/PictureInPictureController.swift",
+    "Player/PiPManager.swift",
+    "Player/PlayerTransform.swift",
+    "Player/FolderPicker.swift",
+    "Views/EpisodeSheet.swift",
     "Views/ContentView.swift",
     "Views/VideosView.swift",
     "Views/VaultView.swift",
     "Views/SettingsView.swift",
     "Views/PlayerScreen.swift",
+    "Views/DesignSystem.swift",
 ]
 
 
@@ -91,8 +97,8 @@ for rel in SWIFT_FILES:
     add("\t\t%s /* %s */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = %s; sourceTree = \"<group>\"; };" % (
         file_refs[rel], os.path.basename(rel), quote(os.path.basename(rel))))
 add("\t\t%s /* VideoVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VideoVault.app; sourceTree = BUILT_PRODUCTS_DIR; };" % PRODUCT_REF)
-add("\t\t%s /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = \"<group>\"; };" % INFO_PLIST_REF)
-add("\t\t%s /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = \"<group>\"; };" % ASSETS_REF)
+add("\t\t%s /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = %s; sourceTree = \"<group>\"; };" % (INFO_PLIST_REF, quote("VideoVault/Info.plist")))
+add("\t\t%s /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = %s; sourceTree = \"<group>\"; };" % (ASSETS_REF, quote("VideoVault/Resources/Assets.xcassets")))
 add("/* End PBXFileReference section */")
 
 # PBXFrameworksBuildPhase
@@ -127,7 +133,7 @@ for f in FOLDER_ORDER:
         if rel.startswith(f + "/"):
             add("\t\t\t\t%s /* %s */," % (file_refs[rel], os.path.basename(rel)))
     add("\t\t\t);")
-    add("\t\t\tpath = %s;" % quote(f))
+    add("\t\t\tpath = %s;" % quote("VideoVault/" + f))
     add("\t\t\tsourceTree = \"<group>\";")
     add("\t\t};")
 add("\t\t%s /* Products */ = {" % PRODUCTS_GROUP)
@@ -253,7 +259,7 @@ tgt_common = [
     ("GENERATE_INFOPLIST_FILE", "YES"),
     ("INFOPLIST_FILE", "VideoVault/Info.plist"),
     ("MARKETING_VERSION", "1.0"),
-    ("PRODUCT_BUNDLE_IDENTIFIER", "com.videovault.app"),
+    ("PRODUCT_BUNDLE_IDENTIFIER", "com.coolio.player"),
     ("PRODUCT_NAME", "$(TARGET_NAME)"),
     ("SWIFT_EMIT_LOC_STRINGS", "YES"),
     ("SWIFT_VERSION", "5.0"),
