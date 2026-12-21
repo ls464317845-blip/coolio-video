@@ -753,7 +753,7 @@ private struct VideoFilePicker: UIViewControllerRepresentable {
         host.onReady = { hostVC in
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.movie, .video])
             picker.delegate = coordinator
-            picker.allowsPickingMultipleItems = true
+            picker.allowsMultipleSelection = true
             DispatchQueue.main.async { hostVC.present(picker, animated: false) }
         }
         return host
