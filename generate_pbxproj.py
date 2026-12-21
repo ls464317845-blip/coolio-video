@@ -258,7 +258,7 @@ tgt_common = [
     ("CURRENT_PROJECT_VERSION", "1"),
     ("GENERATE_INFOPLIST_FILE", "YES"),
     ("INFOPLIST_FILE", "VideoVault/Info.plist"),
-    ("MARKETING_VERSION", "1.0"),
+    ("MARKETING_VERSION", "1.5"),
     ("PRODUCT_BUNDLE_IDENTIFIER", "com.coolio.xsplayer"),
     ("PRODUCT_NAME", "$(TARGET_NAME)"),
     ("SWIFT_EMIT_LOC_STRINGS", "YES"),
