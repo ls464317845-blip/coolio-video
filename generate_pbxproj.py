@@ -256,6 +256,7 @@ tgt_common = [
     ("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME", "AccentColor"),
     ("CODE_SIGN_STYLE", "Automatic"),
     ("CURRENT_PROJECT_VERSION", "1"),
+    ("DEVELOPMENT_LANGUAGE", "zh_CN"),
     ("GENERATE_INFOPLIST_FILE", "YES"),
     ("INFOPLIST_FILE", "VideoVault/Info.plist"),
     ("MARKETING_VERSION", "1.5"),
