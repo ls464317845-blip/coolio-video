@@ -6,6 +6,9 @@ struct PlaybackRecord: Codable, Equatable {
     var time: Double
     var duration: Double
     var updatedAt: Date
+    /// 记录保存时的视频名与来源，用于「继续播放」在 ID 变化 / 同名视频存在时仍能找回正确的视频
+    var videoName: String? = nil
+    var sourceKey: String? = nil
 
     var fraction: Double {
         guard duration > 1 else { return 0 }
@@ -35,7 +38,7 @@ final class PlaybackProgressStore: ObservableObject {
     func fraction(for id: String) -> Double { records[id]?.fraction ?? 0 }
 
     /// 保存进度。已看到最后 2 秒内视为看完，自动清除记录（下次从头播放）。
-    func update(id: String, time: Double, duration: Double) {
+    func update(id: String, time: Double, duration: Double, name: String? = nil, sourceKey: String? = nil) {
         guard time.isFinite, duration.isFinite else { return }
         let t = max(0, time)
         guard t >= 1 else { return }
@@ -49,9 +52,18 @@ final class PlaybackProgressStore: ObservableObject {
             }
         }
         if let old = records[id], abs(old.time - t) < 0.4, abs(old.duration - duration) < 0.4 {
+            // 位置没变也补全来源/名称（旧记录升级）
+            if old.videoName == nil && name != nil || old.sourceKey == nil && sourceKey != nil {
+                var updated = old
+                updated.videoName = old.videoName ?? name
+                updated.sourceKey = old.sourceKey ?? sourceKey
+                records[id] = updated
+                schedulePersist()
+            }
             return
         }
-        records[id] = PlaybackRecord(time: t, duration: duration, updatedAt: Date())
+        records[id] = PlaybackRecord(time: t, duration: duration, updatedAt: Date(),
+                                     videoName: name, sourceKey: sourceKey)
         schedulePersist()
     }
 

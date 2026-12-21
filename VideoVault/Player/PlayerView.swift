@@ -58,8 +58,9 @@ final class PlayerLayerView: UIView {
     private var twoStartDistance: CGFloat = 1
     private var twoStartMidpoint: CGPoint = .zero
 
-    // 当前已应用的画面变换（bounds 变化时重放）
+    // 当前已应用的画面变换与视频自然尺寸（bounds 变化时重放）
     private var appliedTransform = PlayerTransform.State()
+    private var appliedNaturalSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -78,14 +79,16 @@ final class PlayerLayerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
-        PlayerTransform.apply(appliedTransform, to: playerLayer, in: bounds)
+        PlayerTransform.apply(appliedTransform, to: playerLayer, in: bounds, naturalSize: appliedNaturalSize)
     }
 
     /// SwiftUI 每次状态变化都会调用，把最新画面状态应用到 layer。
-    func apply(_ state: PlayerTransform.State) {
+    /// naturalSize 传 nil 时沿用上次尺寸（画中画还原等场景）。
+    func apply(_ state: PlayerTransform.State, naturalSize: CGSize? = nil) {
         appliedTransform = state
+        if let naturalSize { appliedNaturalSize = naturalSize }
         guard bounds.width > 0, bounds.height > 0 else { return }
-        PlayerTransform.apply(state, to: playerLayer, in: bounds)
+        PlayerTransform.apply(state, to: playerLayer, in: bounds, naturalSize: appliedNaturalSize)
     }
 
     // MARK: - 触摸处理
@@ -244,6 +247,7 @@ final class PlayerLayerView: UIView {
 struct PlayerView: UIViewRepresentable {
     let player: AVPlayer
     let transform: PlayerTransform.State
+    let naturalSize: CGSize
     let surface: PlayerSurfaceHandle
     let isInteractionEnabled: Bool
     let onTap: () -> Void
@@ -269,7 +273,7 @@ struct PlayerView: UIViewRepresentable {
             uiView.playerLayer.player = player
         }
         bind(uiView)
-        uiView.apply(transform)
+        uiView.apply(transform, naturalSize: naturalSize)
     }
 
     private func bind(_ view: PlayerLayerView) {

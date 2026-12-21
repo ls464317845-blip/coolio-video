@@ -78,6 +78,7 @@ struct PlayerScreen: View {
             PlayerView(
                 player: model.player,
                 transform: transformState,
+                naturalSize: model.naturalSize,
                 surface: surface,
                 isInteractionEnabled: !model.isLocked,
                 onTap: { toggleControls() },
@@ -184,9 +185,21 @@ struct PlayerScreen: View {
     }
 
     private func changeTwoFinger(_ scale: CGFloat, _ translation: CGPoint) {
-        transformState.zoom = min(5.0, max(0.5, interactionStart.zoom * scale))
-        transformState.offsetX = interactionStart.offsetX + translation.x
-        transformState.offsetY = interactionStart.offsetY + translation.y
+        var next = transformState
+        next.zoom = min(5.0, max(0.5, interactionStart.zoom * scale))
+        if next.fill == .aspectFill {
+            // 裁剪模式不允许缩到 1 以下，否则画面无法铺满屏幕会露出黑边
+            next.zoom = max(1.0, next.zoom)
+        }
+        next.offsetX = interactionStart.offsetX + translation.x
+        next.offsetY = interactionStart.offsetY + translation.y
+        // 裁剪模式限制平移范围：字幕可以被拖出来，但画面始终铺满屏幕
+        if let bounds = surface.view?.bounds {
+            let limits = PlayerTransform.panLimits(state: next, bounds: bounds.size, naturalSize: model.naturalSize)
+            next.offsetX = min(max(next.offsetX, -limits.x), limits.x)
+            next.offsetY = min(max(next.offsetY, -limits.y), limits.y)
+        }
+        transformState = next
     }
 
     private func endTwoFinger() {
@@ -313,8 +326,8 @@ struct PlayerScreen: View {
 
     private var leftTools: [PlayerTool] {
         [
-            PlayerTool(icon: "arrow.counterclockwise", title: "复位") { resetTransform() },
             PlayerTool(icon: model.isLocked ? "lock.fill" : "lock.open", title: "锁定") { lockScreen() },
+            PlayerTool(icon: "arrow.counterclockwise", title: "复位") { resetTransform() },
             PlayerTool(icon: "list.bullet", title: "选集") { showEpisodes = true }
         ]
     }
@@ -364,47 +377,45 @@ struct PlayerScreen: View {
         .accessibilityLabel(label)
     }
 
-    /// 播放/暂停键：单击切换播放；长按临时倍速并给出明显 UI 反馈（放大、描边、倍率角标）。
+    /// 播放/暂停键：单击切换播放；长按临时倍速并给出明显 UI 反馈。
+    /// 这里刻意不用 Button —— Button 的 tap 手势会抢占长按，导致长按倍速无法触发。
     private var playPauseButton: some View {
-        Button {
+        ZStack {
+            Image(systemName: isLongPressSpeed ? "forward.fill" : (model.isPlaying ? "pause.fill" : "play.fill"))
+                .font(.system(size: 24, weight: .bold))
+                .offset(x: (!isLongPressSpeed && !model.isPlaying) ? 2 : 0)
+            if isLongPressSpeed {
+                Text("\(formatSpeed(settings.longPressSpeed))x")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(DS.accent, in: Capsule())
+                    .offset(x: 19, y: -19)
+            }
+        }
+        .frame(width: 56, height: 56)
+        .background(isLongPressSpeed ? DS.accent.opacity(0.35) : Color.white.opacity(0.16), in: Circle())
+        .overlay {
+            Circle().strokeBorder(
+                isLongPressSpeed ? DS.accent : Color.white.opacity(0.4),
+                lineWidth: isLongPressSpeed ? 2.5 : 1
+            )
+        }
+        .scaleEffect(isLongPressSpeed ? 1.18 : 1.0)
+        .shadow(color: isLongPressSpeed ? DS.accent.opacity(0.6) : .clear, radius: 10)
+        .animation(.easeInOut(duration: 0.12), value: isLongPressSpeed)
+        .contentShape(Circle())
+        .accessibilityLabel(isLongPressSpeed ? "快播中" : (model.isPlaying ? "暂停" : "播放"))
+        .onTapGesture {
             if !didTriggerLongPress {
                 model.togglePlay()
                 scheduleHideControls()
             }
             didTriggerLongPress = false
-        } label: {
-            ZStack {
-                Image(systemName: isLongPressSpeed ? "forward.fill" : (model.isPlaying ? "pause.fill" : "play.fill"))
-                    .font(.system(size: 24, weight: .bold))
-                    .offset(x: (!isLongPressSpeed && !model.isPlaying) ? 2 : 0)
-                // 长按倍率角标
-                if isLongPressSpeed {
-                    Text("\(formatSpeed(settings.longPressSpeed))x")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(DS.accent, in: Capsule())
-                        .offset(x: 19, y: -19)
-                }
-            }
-            .frame(width: 56, height: 56)
-            .background(isLongPressSpeed ? DS.accent.opacity(0.35) : Color.white.opacity(0.16), in: Circle())
-            .overlay {
-                Circle().strokeBorder(
-                    isLongPressSpeed ? DS.accent : Color.white.opacity(0.4),
-                    lineWidth: isLongPressSpeed ? 2.5 : 1
-                )
-            }
-            .scaleEffect(isLongPressSpeed ? 1.18 : 1.0)
-            .shadow(color: isLongPressSpeed ? DS.accent.opacity(0.6) : .clear, radius: 10)
-            .animation(.easeInOut(duration: 0.12), value: isLongPressSpeed)
         }
-        .buttonStyle(.plain)
-        .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
-            if !pressing {
-                finishLongPressSpeed()
-            }
+        .onLongPressGesture(minimumDuration: 0.32, maximumDistance: 24, pressing: { pressing in
+            if !pressing { finishLongPressSpeed() }
         }, perform: {
             startLongPressSpeed()
         })
@@ -415,6 +426,7 @@ struct PlayerScreen: View {
         didTriggerLongPress = true
         speedBeforeLongPress = model.speed
         isLongPressSpeed = true
+        if !model.isPlaying { model.play() }
         model.setSpeed(settings.longPressSpeed)
         flashHUD("\(formatSpeed(settings.longPressSpeed))x 快播（松开恢复）", icon: "forward.fill", autoHide: 6.0)
     }
@@ -539,7 +551,12 @@ struct PlayerScreen: View {
     private func cycleFillMode() {
         let next = currentFill.next
         transformState.fill = next
-        surface.view?.apply(transformState)
+        // 切换画面比例后，缩放 / 平移自动复位，避免沿用上一种模式的裁剪位置
+        transformState.zoom = 1.0
+        transformState.offsetX = 0
+        transformState.offsetY = 0
+        interactionStart = transformState
+        surface.view?.apply(transformState, naturalSize: model.naturalSize)
         saveTransform()
         flashHUD("画面：\(next.title)", icon: next.icon)
         scheduleHideControls()
@@ -600,7 +617,8 @@ struct PlayerScreen: View {
         guard abs(time - lastSavedTime) >= 1.5 else { return }
         guard time < model.duration - 2.0 else { return }
         lastSavedTime = time
-        progress.update(id: currentItem.id, time: time, duration: model.duration)
+        progress.update(id: currentItem.id, time: time, duration: model.duration,
+                        name: currentItem.name, sourceKey: currentItem.source.key)
     }
 
     private func saveProgressNow() {
@@ -608,7 +626,8 @@ struct PlayerScreen: View {
         let d = model.duration
         guard d > 1, t.isFinite, d.isFinite else { return }
         if settings.rememberProgress, t >= 1, t < d - 2.0 {
-            progress.update(id: currentItem.id, time: t, duration: d)
+            progress.update(id: currentItem.id, time: t, duration: d,
+                            name: currentItem.name, sourceKey: currentItem.source.key)
             lastSavedTime = t
         }
     }

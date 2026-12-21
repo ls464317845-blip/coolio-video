@@ -101,10 +101,34 @@ enum PlayerTransform {
 
     // MARK: 应用到 AVPlayerLayer
 
+    /// 裁剪模式下允许平移的范围（超出屏幕的半宽/半高）。
+    /// 裁剪的大小由视频比例与屏幕比例决定：先按 resizeAspect 适配屏幕，再按 cover 放大到铺满屏幕；
+    /// 双指平移限制在这个范围内，画面始终铺满屏幕，不会拖出黑边，字幕可以通过上/下拖动画面显示出来。
+    /// 非裁剪模式返回无限大，保持原有的自由平移行为。
+    static func panLimits(state: State, bounds: CGSize, naturalSize: CGSize) -> (x: CGFloat, y: CGFloat) {
+        guard state.fill == .aspectFill,
+              bounds.width > 0, bounds.height > 0,
+              naturalSize.width > 0, naturalSize.height > 0 else {
+            return (x: .greatestFiniteMagnitude, y: .greatestFiniteMagnitude)
+        }
+        let fitScale = min(bounds.width / naturalSize.width, bounds.height / naturalSize.height)
+        let fittedW = naturalSize.width * fitScale
+        let fittedH = naturalSize.height * fitScale
+        let cover = max(bounds.width / fittedW, bounds.height / fittedH)
+        let total = cover * max(state.zoom, 1)
+        return (
+            x: max(0, (fittedW * total - bounds.width) / 2),
+            y: max(0, (fittedH * total - bounds.height) / 2)
+        )
+    }
+
     /// 把填充模式 / 缩放 / 平移一次性应用到 layer（围绕中心缩放，偏移在屏幕坐标系平移整幅画面）。
-    static func apply(_ state: State, to layer: AVPlayerLayer, in bounds: CGRect) {
+    /// 裁剪模式不再直接让 AVPlayerLayer 裁剪（那样会把字幕裁掉且拖动露黑底），
+    /// 而是用 resizeAspect + cover 缩放实现「可拖动的裁剪」，配合 panLimits 保证不露黑边。
+    static func apply(_ state: State, to layer: AVPlayerLayer, in bounds: CGRect, naturalSize: CGSize = .zero) {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        layer.videoGravity = state.fill.gravity
+        let cropEnabled = state.fill == .aspectFill && naturalSize.width > 0 && naturalSize.height > 0
+        layer.videoGravity = cropEnabled ? .resizeAspect : state.fill.gravity
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -114,11 +138,22 @@ enum PlayerTransform {
         }
         layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
 
-        var transform = CGAffineTransform(translationX: state.offsetX, y: state.offsetY)
-        if state.zoom != 1 {
-            transform = transform.scaledBy(x: state.zoom, y: state.zoom)
+        if cropEnabled {
+            let fitScale = min(bounds.width / naturalSize.width, bounds.height / naturalSize.height)
+            let fitted = CGSize(width: naturalSize.width * fitScale, height: naturalSize.height * fitScale)
+            let cover = max(bounds.width / fitted.width, bounds.height / fitted.height)
+            let total = cover * max(state.zoom, 1)   // 裁剪模式下不允许缩到 1 以下导致露黑边
+            let limits = panLimits(state: state, bounds: bounds.size, naturalSize: naturalSize)
+            let ox = min(max(state.offsetX, -limits.x), limits.x)
+            let oy = min(max(state.offsetY, -limits.y), limits.y)
+            layer.setAffineTransform(CGAffineTransform(translationX: ox, y: oy).scaledBy(x: total, y: total))
+        } else {
+            var transform = CGAffineTransform(translationX: state.offsetX, y: state.offsetY)
+            if state.zoom != 1 {
+                transform = transform.scaledBy(x: state.zoom, y: state.zoom)
+            }
+            layer.setAffineTransform(transform)
         }
-        layer.setAffineTransform(transform)
         CATransaction.commit()
     }
 }
