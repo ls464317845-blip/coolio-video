@@ -6,7 +6,7 @@ set -euo pipefail
 PROJECT="VideoVault.xcodeproj"
 SCHEME="VideoVault"
 CONFIG="Release"
-OUT="${1:-./output}"
+OUT="$(cd "$(dirname "${1:-./output}")" 2>/dev/null && pwd)/$(basename "${1:-./output}")"
 ARCHIVE="$OUT/VideoVault.xcarchive"
 IPA="$OUT/VideoVault-unsigned.ipa"
 
