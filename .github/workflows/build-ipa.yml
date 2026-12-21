@@ -1,0 +1,35 @@
+name: Build Unsigned IPA
+
+# 使用方法：
+# 1) 把本压缩包解压后的【全部内容】上传到一个新的 GitHub 仓库根目录
+#    （仓库根目录下应能看到 VideoVault.xcodeproj、VideoVault/、build_unsigned_ipa.sh、.github/）
+# 2) 打开仓库的 Actions 标签页 -> 左侧 "Build Unsigned IPA" -> Run workflow
+# 3) 运行完成后，在本次运行的 Artifacts 里下载 VideoVault-unsigned，解压即 IPA
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 如需 iOS 26/27 的 Liquid Glass SDK，可取消下面两行注释切换到新版 Xcode
+      # - name: Select Xcode 26
+      #   run: sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned IPA
+        run: |
+          chmod +x build_unsigned_ipa.sh
+          ./build_unsigned_ipa.sh
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoVault-unsigned
+          path: output/VideoVault-unsigned.ipa
+          if-no-files-found: error
