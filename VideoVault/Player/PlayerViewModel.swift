@@ -14,6 +14,8 @@ final class PlayerViewModel: ObservableObject {
     @Published var speed: Double = 1.0
     @Published var isLocked = false
     @Published var showControls = true
+    /// 视频自然尺寸（宽高比），用于自动判断横屏 / 竖屏播放
+    @Published var naturalSize: CGSize = .zero
 
     var loopEnabled = false
     /// 当前视频的稳定 ID（播放结束/切集时用于清除或写入播放进度）
@@ -68,10 +70,27 @@ final class PlayerViewModel: ObservableObject {
         duration = 0
         currentTime = 0
         buffered = 0
+        naturalSize = .zero
 
         let item = AVPlayerItem(url: url)
         player.automaticallyWaitsToMinimizeStalling = false
         player.replaceCurrentItem(with: item)
+
+        // 异步读取视频自然尺寸，供播放页按宽高比自动判断横屏 / 竖屏
+        let asset = AVAsset(url: url)
+        asset.loadValuesAsynchronously(forKeys: ["naturalSize"]) { [weak self, weak item] in
+            var err: NSError?
+            let status = asset.statusOfValue(forKey: "naturalSize", error: &err)
+            guard status == .loaded, let self, let item else { return }
+            DispatchQueue.main.async {
+                // 切集后旧 item 已替换，忽略过期结果
+                guard self.player.currentItem === item else { return }
+                let size = asset.naturalSize
+                if size.width > 0, size.height > 0 {
+                    self.naturalSize = size
+                }
+            }
+        }
 
         item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)

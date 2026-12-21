@@ -101,6 +101,7 @@ struct SettingsView: View {
             Section {
                 Toggle("切到后台自动画中画", isOn: $settings.autoPiPInBackground)
                 Toggle("自动隐藏控制层", isOn: $settings.autoHideControls)
+                Toggle("隐藏控制层后显示顶部状态栏", isOn: $settings.showMiniStatusBar)
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("循环播放", isOn: $settings.loopPlayback)
                 VStack(alignment: .leading) {
@@ -119,7 +120,7 @@ struct SettingsView: View {
             } header: {
                 Text("播放与进度")
             } footer: {
-                Text("播放时回到桌面会自动进入画中画；点播放页返回只会退出播放。从画中画还原回播放页会保持缩放、平移、亮度、音量与横竖屏。手势默认生效：左侧上下调亮度、右侧上下调音量、左右横滑调进度、双指缩放/移动画面、双击播放暂停。")
+                Text("播放时回到桌面自动进入画中画；点返回只退出播放。画中画还原会保持缩放、平移、亮度、音量与横竖屏。长按播放键可临时 3x 快播。手势：左侧上下调亮度、右侧上下调音量、左右横滑进度、双指缩放/移动画面、双击播放暂停。")
             }
 
             // MARK: 关于
@@ -149,6 +150,8 @@ struct SettingsView: View {
                 showFolderPicker = false
             }, onReject: { reason in
                 message = reason
+                showFolderPicker = false
+            }, onDismiss: {
                 showFolderPicker = false
             })
             .ignoresSafeArea()

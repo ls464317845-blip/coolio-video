@@ -40,6 +40,20 @@ struct PlayerScreen: View {
     @State private var isLandscape = false
     @State private var lastSavedTime: Double = -100
     @State private var tempURL: URL?
+    /// 用户是否手动切换过横竖屏：手动后不再被宽高比自动识别覆盖
+    @State private var didManualOrientation = false
+    /// 是否已按宽高比自动定向过当前视频
+    @State private var didAutoOrient = false
+    /// 长按倍速：记录按下前的倍速，松开时恢复
+    @State private var speedBeforeLongPress: Double = 1.0
+    @State private var isLongPressSpeed = false
+    /// 本次点击由长按触发：避免长按松手后又误切换播放/暂停
+    @State private var didTriggerLongPress = false
+
+    /// 是否显示系统状态栏：设置开启且控制层隐藏且未锁定时显示
+    private var showSystemStatusBar: Bool {
+        settings.showMiniStatusBar && !model.showControls && !model.isLocked
+    }
 
     init(item: VideoItem, onExit: @escaping () -> Void) {
         self.item = item
@@ -88,10 +102,15 @@ struct PlayerScreen: View {
             } else if model.showControls {
                 controlsOverlay
                     .transition(.opacity)
+            } else if settings.showMiniStatusBar {
+                // 控制层隐藏后：顶部保留精简进度条 + 系统状态栏（电池/时间）
+                miniStatusBar
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
-        .statusBar(hidden: true)
-        .persistentSystemOverlays(.hidden)
+        .statusBar(hidden: !showSystemStatusBar)
+        .persistentSystemOverlays(showSystemStatusBar ? .automatic : .hidden)
         .onAppear(perform: setup)
         .onDisappear(perform: cleanup)
         .onChange(of: scenePhase) { _, phase in
@@ -99,6 +118,9 @@ struct PlayerScreen: View {
         }
         .onReceive(model.$currentTime) { time in
             handleTick(time)
+        }
+        .onReceive(model.$naturalSize) { size in
+            applyAutoOrientation(size)
         }
         .onReceive(NotificationCenter.default.publisher(for: .pipRestoreRequested)) { _ in
             restoreAfterPiP()
@@ -184,8 +206,6 @@ struct PlayerScreen: View {
         VStack(spacing: 0) {
             topBar
             Spacer(minLength: 0)
-            centerControls
-            Spacer(minLength: 0)
             bottomPanel
         }
     }
@@ -235,48 +255,140 @@ struct PlayerScreen: View {
         }
     }
 
-    private var centerControls: some View {
-        HStack(spacing: 34) {
+    /// 屏幕下方的播放控制（MX Player 风格）：快退 / 播放暂停（长按倍速）/ 快进
+    private var transportControls: some View {
+        HStack(spacing: 44) {
             Button {
                 model.skip(-10)
                 flashHUD("快退 10 秒", icon: "gobackward.10")
                 scheduleHideControls()
             } label: {
                 Image(systemName: "gobackward.10")
-                    .font(.system(size: 26, weight: .semibold))
-                    .frame(width: 56, height: 56)
+                    .font(.system(size: 24, weight: .semibold))
+                    .frame(width: 50, height: 50)
                     .background(.ultraThinMaterial, in: Circle())
                     .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
             }
+
+            // 单击播放/暂停；长按临时倍速播放，松开恢复原速
             Button {
-                model.togglePlay()
-                scheduleHideControls()
+                if !didTriggerLongPress {
+                    model.togglePlay()
+                    scheduleHideControls()
+                }
+                didTriggerLongPress = false
             } label: {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 30, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                     .offset(x: model.isPlaying ? 0 : 2)
-                    .frame(width: 78, height: 78)
+                    .frame(width: 64, height: 64)
                     .background(.ultraThinMaterial, in: Circle())
-                    .overlay { Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8) }
+                    .overlay {
+                        Circle().strokeBorder(
+                            isLongPressSpeed ? DS.accent.opacity(0.9) : Color.white.opacity(0.24),
+                            lineWidth: isLongPressSpeed ? 2 : 0.8
+                        )
+                    }
+                    .scaleEffect(isLongPressSpeed ? 1.06 : 1.0)
+                    .animation(.easeInOut(duration: 0.12), value: isLongPressSpeed)
             }
+            .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
+                if !pressing {
+                    // 松手：结束长按倍速（仅在长按真正成立后生效）
+                    finishLongPressSpeed()
+                }
+            }, perform: {
+                // 长按成立：进入临时倍速
+                startLongPressSpeed()
+            })
+
             Button {
                 model.skip(10)
                 flashHUD("快进 10 秒", icon: "goforward.10")
                 scheduleHideControls()
             } label: {
                 Image(systemName: "goforward.10")
-                    .font(.system(size: 26, weight: .semibold))
-                    .frame(width: 56, height: 56)
+                    .font(.system(size: 24, weight: .semibold))
+                    .frame(width: 50, height: 50)
                     .background(.ultraThinMaterial, in: Circle())
                     .overlay { Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
             }
         }
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+        .padding(.top, 2)
+    }
+
+    /// 长按成立：临时以 3x 播放，并标记本次为长按以免松手误触播放/暂停。
+    private func startLongPressSpeed() {
+        didTriggerLongPress = true
+        speedBeforeLongPress = model.speed
+        isLongPressSpeed = true
+        model.setSpeed(3.0)
+        flashHUD("3x 快播（松开恢复）", icon: "forward.fill", autoHide: 6.0)
+    }
+
+    /// 松手：结束长按倍速并恢复原速。
+    private func finishLongPressSpeed() {
+        guard isLongPressSpeed else { return }
+        model.setSpeed(speedBeforeLongPress)
+        isLongPressSpeed = false
+        flashHUD("已恢复 \(formatSpeed(model.speed))x", icon: "speedometer", autoHide: 0.9)
+    }
+
+    /// 退出/切集时若仍处于长按倍速状态，恢复原速，避免残留 3x。
+    private func restoreLongPressSpeed() {
+        if isLongPressSpeed {
+            model.setSpeed(speedBeforeLongPress)
+            isLongPressSpeed = false
+        }
+    }
+
+    /// 控制层隐藏后顶部的精简状态条：进度 + 时间（系统状态栏由 showSystemStatusBar 控制显示）
+    private var miniStatusBar: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                Text(formatTime(model.currentTime))
+                    .font(.caption2.weight(.semibold)).monospacedDigit()
+                    .frame(width: 44, alignment: .leading)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.30))
+                        Capsule().fill(DS.accent)
+                            .frame(width: max(0, geo.size.width * progressFraction))
+                    }
+                }
+                .frame(height: 3)
+                Text(formatTime(model.duration))
+                    .font(.caption2.weight(.semibold)).monospacedDigit()
+                    .frame(width: 44, alignment: .trailing)
+            }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background {
+            LinearGradient(
+                colors: [Color.black.opacity(0.62), Color.black.opacity(0.0)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    private var progressFraction: CGFloat {
+        guard model.duration > 0 else { return 0 }
+        return CGFloat(min(1, max(0, model.currentTime / model.duration)))
     }
 
     private var bottomPanel: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 8) {
+            // MX Player 布局：播放控制（快退 / 播放暂停 / 快进）置于屏幕下方
+            transportControls
+
             // 进度条：当前时间 + 拖动 + 总时长
             HStack(spacing: 10) {
                 Text(formatTime(model.currentTime))
@@ -389,9 +501,24 @@ struct PlayerScreen: View {
         let target: UIInterfaceOrientation = isLandscape ? .portrait : .landscapeRight
         OrientationControl.lock(target)
         isLandscape = (target != .portrait)
+        didManualOrientation = true
+        didAutoOrient = true
         flashHUD(isLandscape ? "横屏" : "竖屏",
                  icon: isLandscape ? "rectangle.landscape.rotate" : "rectangle.portrait.rotate")
         scheduleHideControls()
+    }
+
+    /// 依据视频宽高比自动选择横屏 / 竖屏（用户手动切换后不再覆盖）。
+    private func applyAutoOrientation(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        guard !didManualOrientation, !didAutoOrient else { return }
+        didAutoOrient = true
+        let shouldLandscape = size.width > size.height
+        let target: UIInterfaceOrientation = shouldLandscape ? .landscapeRight : .portrait
+        OrientationControl.lock(target)
+        isLandscape = shouldLandscape
+        flashHUD(shouldLandscape ? "已按视频比例切换横屏" : "已按视频比例切换竖屏",
+                 icon: shouldLandscape ? "rectangle.landscape.rotate" : "rectangle.portrait.rotate")
     }
 
     private func resetTransform() {
@@ -492,6 +619,9 @@ struct PlayerScreen: View {
         let landscape = OrientationControl.isLandscape()
         isLandscape = landscape
         OrientationControl.lock(landscape ? .landscapeRight : .portrait)
+        // 宽高比自动识别：允许覆盖初始方向；手动切换只在当前视频内生效
+        didManualOrientation = false
+        didAutoOrient = false
         pip.allowsAutoStartInBackground = settings.autoPiPInBackground
 
         model.progressKey = currentItem.id
@@ -602,6 +732,7 @@ struct PlayerScreen: View {
         hudToken += 1
         saveProgressNow()
         saveTransform()
+        restoreLongPressSpeed()
         if scenePhase != .background, !pip.isActiveOrPending {
             model.stop()
             library.removeTemporaryFile(tempURL)
@@ -614,6 +745,7 @@ struct PlayerScreen: View {
     private func exitPlayer() {
         saveProgressNow()
         saveTransform()
+        restoreLongPressSpeed()
         pip.stop()
         model.stop()
         library.removeTemporaryFile(tempURL)
@@ -632,6 +764,10 @@ struct PlayerScreen: View {
         transformState = restored
         interactionStart = restored
         model.progressKey = newItem.id
+        restoreLongPressSpeed()
+        // 切集后重新按宽高比识别横竖屏
+        didManualOrientation = false
+        didAutoOrient = false
         loadPlayback(for: newItem, resumeFromSaved: true, autoPlay: true, hudMessage: "正在播放：\(newItem.displayName)")
     }
 

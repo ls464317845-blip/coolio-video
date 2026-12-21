@@ -100,6 +100,8 @@ struct VideosView: View {
             }, onReject: { message in
                 library.errorMessage = message
                 showFolderPicker = false
+            }, onDismiss: {
+                showFolderPicker = false
             })
             .ignoresSafeArea()
         }

@@ -26,6 +26,10 @@ final class VideoLibrary: ObservableObject {
     private let fm = FileManager.default
     private let crypto = CryptoManager.shared
     private let bookmarksKey = "vv.authorizedFolders"
+    private let vaultOriginsKey = "vv.vaultOrigins"
+
+    /// 私密视频 → 移入前原始位置（key 为密文文件名，如 "xxx.mp4.vvenc"）
+    private var vaultOrigins: [String: VaultOrigin] = [:]
 
     /// App 自带根目录名
     static let rootFolderName = "XSPlayer"
@@ -55,7 +59,21 @@ final class VideoLibrary: ObservableObject {
         prepareFolders()
         clearTemporaryFiles()
         restoreAuthorizedFolders()
+        restoreVaultOrigins()
         refresh()
+    }
+
+    // MARK: - 私密原始位置持久化
+
+    private func restoreVaultOrigins() {
+        guard let data = UserDefaults.standard.data(forKey: vaultOriginsKey),
+              let decoded = try? JSONDecoder().decode([String: VaultOrigin].self, from: data) else { return }
+        vaultOrigins = decoded
+    }
+
+    private func persistVaultOrigins() {
+        guard let data = try? JSONEncoder().encode(vaultOrigins) else { return }
+        UserDefaults.standard.set(data, forKey: vaultOriginsKey)
     }
 
     // MARK: - 文件夹准备 / 迁移
@@ -473,7 +491,8 @@ final class VideoLibrary: ObservableObject {
 
         let data = try Data(contentsOf: src)
         let enc = try crypto.encrypt(data)
-        let target = vaultURL.appendingPathComponent(Self.uniqueFileName(item.name + ".vvenc", in: vaultURL))
+        let encName = Self.uniqueFileName(item.name + ".vvenc", in: vaultURL)
+        let target = vaultURL.appendingPathComponent(encName)
         try enc.write(to: target, options: .atomic)
         do {
             try fm.removeItem(at: src)
@@ -482,6 +501,9 @@ final class VideoLibrary: ObservableObject {
             try? fm.removeItem(at: target)
             throw VaultError.moveFailed("移入失败：无法从原位置移除视频（\(error.localizedDescription)）")
         }
+        // 记录原始位置，移出时精确还原（含子目录 / 授权文件夹）
+        vaultOrigins[encName] = VaultOrigin(source: item.source, relativePath: item.relativePath, name: item.name)
+        persistVaultOrigins()
         // 立即从本地列表移除，避免后台扫描完成前出现残留一帧
         if Thread.isMainThread {
             plainVideos.removeAll { $0.id == item.id }
@@ -489,13 +511,35 @@ final class VideoLibrary: ObservableObject {
         refresh()
     }
 
+    /// 移出私密文件夹：解密后还原到移入前的原始路径。
+    /// - 原文件在自有媒体库子目录：还原到 Videos/<原相对路径>
+    /// - 原文件在授权文件夹：还原到该授权文件夹 <原相对路径>；若授权已失效则降级回自有库并提示
     func moveToPlain(_ item: VideoItem) throws {
         guard item.isEncrypted else { return }
         guard let src = sourceURL(for: item) else { throw VaultError.fileNotFound }
         guard fm.fileExists(atPath: src.path) else { throw VaultError.fileNotFound }
         let enc = try Data(contentsOf: src)
         let plain = try crypto.decrypt(enc)
-        let target = videosURL.appendingPathComponent(Self.uniqueFileName(item.name, in: videosURL))
+
+        // 计算还原目标：优先原始位置
+        let origin = vaultOrigins[item.relativePath]
+        let restore = restoreDestination(for: item, origin: origin)
+        let target = restore.url
+        if restore.needsAccess {
+            _ = restore.root.startAccessingSecurityScopedResource()
+        }
+        defer {
+            if restore.needsAccess {
+                restore.root.stopAccessingSecurityScopedResource()
+            }
+        }
+        if restore.usedFallback {
+            errorMessage = "原授权文件夹不可访问，已放回本地媒体库"
+        }
+
+        // 确保中间目录存在（原相对路径可能含子目录）
+        let parent = target.deletingLastPathComponent()
+        try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
         try plain.write(to: target, options: .atomic)
         do {
             try fm.removeItem(at: src)
@@ -503,10 +547,46 @@ final class VideoLibrary: ObservableObject {
             try? fm.removeItem(at: target)
             throw VaultError.moveFailed("移出失败：无法删除私密文件（\(error.localizedDescription)）")
         }
+        vaultOrigins.removeValue(forKey: item.relativePath)
+        persistVaultOrigins()
         if Thread.isMainThread {
             vaultVideos.removeAll { $0.id == item.id }
         }
         refresh()
+    }
+
+    /// 计算私密视频移出后的还原目标。
+    private func restoreDestination(for item: VideoItem, origin: VaultOrigin?) -> (url: URL, root: URL, needsAccess: Bool, usedFallback: Bool) {
+        let name = origin?.name ?? item.name
+        if let origin {
+            switch origin.source {
+            case .own:
+                let root = videosURL
+                let target = root.appendingPathComponent(origin.relativePath)
+                return (uniqueTarget(target, in: root), root, false, false)
+            case .authorized(let folderID):
+                if let folderRoot = resolvedFolderURLs[folderID] {
+                    let target = folderRoot.appendingPathComponent(origin.relativePath)
+                    return (uniqueTarget(target, in: folderRoot), folderRoot, true, false)
+                }
+                // 授权失效：降级回自有库
+                let target = videosURL.appendingPathComponent(origin.relativePath)
+                return (uniqueTarget(target, in: videosURL), videosURL, false, true)
+            case .vault:
+                break
+            }
+        }
+        // 没有原始记录（旧数据）：放回自有库根目录
+        let target = videosURL.appendingPathComponent(Self.uniqueFileName(name, in: videosURL))
+        return (target, videosURL, false, false)
+    }
+
+    /// 若目标路径已存在同名文件，则在同一目录生成一个不冲突的名字。
+    private func uniqueTarget(_ target: URL, in root: URL) -> URL {
+        guard !fm.fileExists(atPath: target.path) else {
+            return root.appendingPathComponent(Self.uniqueFileName(target.lastPathComponent, in: target.deletingLastPathComponent()))
+        }
+        return target
     }
 
     // MARK: - 删除

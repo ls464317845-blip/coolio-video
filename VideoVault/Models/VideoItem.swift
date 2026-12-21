@@ -114,3 +114,10 @@ struct AuthorizedFolder: Identifiable, Hashable, Codable {
     let name: String
     let bookmarkData: Data
 }
+
+/// 私密视频移入前的原始位置，用于移出时准确还原（含子目录与授权文件夹）。
+struct VaultOrigin: Codable, Hashable {
+    let source: VideoSource
+    let relativePath: String   // 相对来源根目录（含子目录）
+    let name: String
+}
