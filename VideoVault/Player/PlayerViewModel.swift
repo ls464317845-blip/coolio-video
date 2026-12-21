@@ -76,21 +76,17 @@ final class PlayerViewModel: ObservableObject {
         player.automaticallyWaitsToMinimizeStalling = false
         player.replaceCurrentItem(with: item)
 
-        // 异步读取视频自然尺寸，供播放页按宽高比自动判断横屏 / 竖屏
-        let asset = AVAsset(url: url)
-        asset.loadValuesAsynchronously(forKeys: ["naturalSize"]) { [weak self, weak item] in
-            var err: NSError?
-            let status = asset.statusOfValue(forKey: "naturalSize", error: &err)
-            guard status == .loaded, let self, let item else { return }
-            DispatchQueue.main.async {
-                // 切集后旧 item 已替换，忽略过期结果
-                guard self.player.currentItem === item else { return }
-                let size = asset.naturalSize
+        // 观察展示尺寸（已考虑视频旋转），供播放页按宽高比自动判断横屏 / 竖屏。
+        // AVAsset.naturalSize 在 iOS 不可用，presentationSize 是 iOS 上的正确公开方式。
+        item.publisher(for: \.presentationSize)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak item] size in
+                guard let self, let item, self.player.currentItem === item else { return }
                 if size.width > 0, size.height > 0 {
                     self.naturalSize = size
                 }
             }
-        }
+            .store(in: &itemCancellables)
 
         item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
