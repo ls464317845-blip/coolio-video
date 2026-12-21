@@ -61,7 +61,7 @@ final class VideoLibrary: ObservableObject {
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try url.bookmarkData(
-                options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                options: [],
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
@@ -97,7 +97,7 @@ final class VideoLibrary: ObservableObject {
             var stale = false
             if let url = try? URL(
                 resolvingBookmarkData: folder.bookmarkData,
-                options: [.withSecurityScope],
+                options: [],
                 relativeTo: nil,
                 bookmarkDataIsStale: &stale
             ) {

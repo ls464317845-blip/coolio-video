@@ -130,7 +130,6 @@ struct VaultView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .glassEffectCompat()
 
                 if library.vaultVideos.isEmpty {
                     GlassCard {
@@ -206,7 +205,7 @@ struct MoveToPrivateSheet: View {
     @EnvironmentObject private var library: VideoLibrary
     @EnvironmentObject private var settings: AppSettings
     @State private var password = ""
-    @State private var error: String?
+    @State private var moveError: String?
 
     var body: some View {
         VStack(spacing: 18) {
@@ -228,19 +227,19 @@ struct MoveToPrivateSheet: View {
                 }
                 .buttonStyle(.borderedProminent).tint(.orange)
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let moveError { Text(moveError).font(.caption).foregroundStyle(.red) }
         }
         .padding(20)
     }
 
     private func doMove() {
         do { try library.moveToVault(item); completion(true) }
-        catch { self.error = error.localizedDescription }
+        catch { self.moveError = error.localizedDescription }
     }
 
     private func passwordAndMove() {
         do { try crypto.unlock(password: password); doMove() }
-        catch { error = error.localizedDescription }
+        catch { self.moveError = error.localizedDescription }
     }
 
     private func faceAndMove() async {
@@ -249,7 +248,7 @@ struct MoveToPrivateSheet: View {
             try crypto.unlockWithBiometry(context: context)
             await MainActor.run { doMove() }
         } catch {
-            await MainActor.run { self.error = error.localizedDescription }
+            await MainActor.run { self.moveError = error.localizedDescription }
         }
     }
 }

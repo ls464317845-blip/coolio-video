@@ -22,7 +22,7 @@ final class PictureInPictureController: NSObject, ObservableObject, AVPictureInP
 
     /// 在播放器 layer 就绪（进入视图层级）后调用，配置 audio session 并创建控制器。
     func setup(with playerLayer: AVPlayerLayer) {
-        guard Self.isPictureInPictureSupported() else { return }
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         Self.configureAudioSession()
 
         if let controller, controller.playerLayer === playerLayer { return }

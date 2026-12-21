@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// iOS 26 Liquid Glass 风格设计系统。
-/// 使用 .glassEffect（iOS 26+），低版本回退到 ultraThinMaterial，保证浅深自适应。
+/// 玻璃质感设计系统：使用系统材质 + 细描边实现液态玻璃观感，
+/// 兼容 iOS 17+，浅色/深色自动适配（后续用 Xcode 26 编译会自动获得系统液态玻璃加成）。
 enum DS {
     static let accent: Color = .red
     static let corner: CGFloat = 18
@@ -10,7 +10,6 @@ enum DS {
 
 // MARK: - 玻璃容器
 
-/// 液态玻璃卡片容器
 struct GlassCard<Content: View>: View {
     let content: Content
     let cornerRadius: CGFloat
@@ -35,14 +34,13 @@ struct GlassCard<Content: View>: View {
             .background {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(.ultraThinMaterial)
-                    .overlay {
-                        if stroke {
-                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                .strokeBorder(.quaternary, lineWidth: 0.5)
-                        }
-                    }
             }
-            .glassEffectCompat(cornerRadius: cornerRadius)
+            .overlay {
+                if stroke {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(.quaternary, lineWidth: 0.5)
+                }
+            }
     }
 }
 
@@ -68,7 +66,6 @@ struct GlassCircleButton: View {
                 .overlay {
                     Circle().strokeBorder(.quaternary, lineWidth: 0.5)
                 }
-                .glassEffectCompat(cornerRadius: 20)
         }
         .buttonStyle(.plain)
     }
@@ -100,27 +97,6 @@ struct GlassBadge: View {
     }
 }
 
-// MARK: - 玻璃效果兼容修饰器
-
-/// iOS 26 使用 Liquid Glass；低版本保持材质背景（不重复叠加）。
-struct GlassEffectCompat: ViewModifier {
-    let cornerRadius: CGFloat
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else {
-            content
-        }
-    }
-}
-
-extension View {
-    func glassEffectCompat(cornerRadius: CGFloat = DS.corner) -> some View {
-        modifier(GlassEffectCompat(cornerRadius: cornerRadius))
-    }
-}
-
 /// 玻璃风格的分段选择卡片
 struct GlassSegmentedPicker<T: Hashable & CaseIterable & Identifiable>: View {
     let title: String
@@ -145,26 +121,13 @@ struct GlassSegmentedPicker<T: Hashable & CaseIterable & Identifiable>: View {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 ForEach(Array(T.allCases)) { item in
-                    Button {
+                    GlassPickerOption(
+                        title: label(item),
+                        icon: icon(item),
+                        selected: selection == item
+                    ) {
                         withAnimation(.spring(response: 0.3)) { selection = item }
-                    } label: {
-                        VStack(spacing: 6) {
-                            Image(systemName: icon(item)).font(.title3)
-                            Text(label(item)).font(.caption.weight(.medium))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .foregroundStyle(selection == item ? .primary : .secondary)
-                        .background {
-                            RoundedRectangle(cornerRadius: DS.innerCorner, style: .continuous)
-                                .fill(selection == item ? AnyShapeStyle(Color.accentColor.opacity(0.18)) : AnyShapeStyle(.ultraThinMaterial))
-                        }
-                        .overlay {
-                            RoundedRectangle(cornerRadius: DS.innerCorner, style: .continuous)
-                                .strokeBorder(selection == item ? Color.accentColor.opacity(0.5) : .quaternary, lineWidth: selection == item ? 1.2 : 0.5)
-                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -173,6 +136,37 @@ struct GlassSegmentedPicker<T: Hashable & CaseIterable & Identifiable>: View {
             RoundedRectangle(cornerRadius: DS.corner, style: .continuous)
                 .fill(.ultraThinMaterial)
         }
-        .glassEffectCompat()
+        .overlay {
+            RoundedRectangle(cornerRadius: DS.corner, style: .continuous)
+                .strokeBorder(.quaternary, lineWidth: 0.5)
+        }
+    }
+}
+
+private struct GlassPickerOption: View {
+    let title: String
+    let icon: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.title3)
+                Text(title).font(.caption.weight(.medium))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .foregroundStyle(selected ? .primary : .secondary)
+            .background {
+                RoundedRectangle(cornerRadius: DS.innerCorner, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: DS.innerCorner, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.5) : Color.gray.opacity(0.25), lineWidth: selected ? 1.2 : 0.5)
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
