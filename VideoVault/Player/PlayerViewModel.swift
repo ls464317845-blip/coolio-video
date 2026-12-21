@@ -55,7 +55,7 @@ final class PlayerViewModel: ObservableObject {
         item.publisher(for: \.loadedTimeRanges)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] ranges in
-                guard let range = ranges.first?.timeRange else { return }
+                guard let range = ranges.first?.timeRangeValue else { return }
                 let end = CMTimeGetSeconds(CMTimeAdd(range.start, range.duration))
                 self?.buffered = end.isFinite ? end : 0
             }

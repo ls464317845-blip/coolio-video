@@ -5,9 +5,10 @@ enum BiometricAuth {
     static var biometricName: String {
         let context = LAContext()
         _ = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
-        switch context.biometricType {
+        switch context.biometryType {
         case .faceID: return "面容 ID"
         case .touchID: return "触控 ID"
+        case .opticID: return "虹膜 ID"
         case .none: return "设备密码"
         @unknown default: return "生物识别"
         }

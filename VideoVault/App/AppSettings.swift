@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// 播放器与安全的用户偏好设置，全部持久化。
 final class AppSettings: ObservableObject {
