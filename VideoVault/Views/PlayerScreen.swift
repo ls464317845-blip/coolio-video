@@ -36,6 +36,7 @@ struct PlayerScreen: View {
     @State private var hideToken = 0
     @State private var pipToken = 0
 
+    @State private var clockNow = Date()
     @State private var showSpeedMenu = false
     @State private var showEpisodes = false
     @State private var isLandscape = false
@@ -63,6 +64,28 @@ struct PlayerScreen: View {
     private var showTimeInfo: Bool {
         if !isLandscape { return !settings.showStatusBarInPortrait }
         return true
+    }
+
+    /// 竖屏且开启状态栏时，控制层隐藏后在屏幕最底部显示一条极细进度条
+    private var showThinProgress: Bool {
+        guard !model.showControls, !model.isLocked else { return false }
+        return !isLandscape && settings.showStatusBarInPortrait
+    }
+
+    private var thinProgressBar: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Color.white.opacity(0.22)
+                    DS.accent
+                        .frame(width: max(0, geo.size.width * progressFraction))
+                }
+            }
+            .frame(height: 2.5)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .ignoresSafeArea(edges: .bottom)
     }
 
     init(item: VideoItem, onExit: @escaping () -> Void) {
@@ -114,8 +137,14 @@ struct PlayerScreen: View {
                 controlsOverlay
                     .transition(.opacity)
             } else if showTimeInfo {
-                // 控制层隐藏后：左上角「剩余/总时长」，右上角显示当前时间（MX Player 风格）
+                // 控制层隐藏后：左上角「剩余/总时长」，右上角显示系统当前时间与电量
                 hiddenInfoOverlay
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
+            if showThinProgress {
+                thinProgressBar
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -123,6 +152,9 @@ struct PlayerScreen: View {
         .statusBar(hidden: !showSystemStatusBar)
         .persistentSystemOverlays(showSystemStatusBar ? .automatic : .hidden)
         .onAppear(perform: setup)
+        .onReceive(Timer.publish(every: 20, on: .main, in: .common).autoconnect()) { _ in
+            clockNow = Date()
+        }
         .onDisappear(perform: cleanup)
         .onChange(of: scenePhase) { _, phase in
             handleScenePhase(phase)
@@ -466,8 +498,13 @@ struct PlayerScreen: View {
                 Text("-\(formatTime(remainingTime)) / \(formatTime(model.duration))")
                     .monospacedDigit()
                 Spacer(minLength: 0)
-                Text(formatTime(model.currentTime))
-                    .monospacedDigit()
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(clockText(clockNow))
+                        .monospacedDigit()
+                    Text(batteryText)
+                        .font(.caption2)
+                        .opacity(0.82)
+                }
             }
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white.opacity(0.95))
@@ -481,6 +518,18 @@ struct PlayerScreen: View {
 
     private var remainingTime: Double {
         max(0, model.duration - model.currentTime)
+    }
+
+    private func clockText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private var batteryText: String {
+        let level = UIDevice.current.batteryLevel
+        guard level >= 0 else { return "电量 --" }
+        return "电量 \(Int((level * 100).rounded()))%"
     }
 
     private var progressFraction: CGFloat {
@@ -701,6 +750,7 @@ struct PlayerScreen: View {
     // MARK: - 生命周期 / 画中画
 
     private func setup() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
         PiPManager.prepareAudioSession()
         IdleTimer.setEnabled(true)   // 播放页保持屏幕常亮
         // 方向已在播放入口按视频宽高比预锁定（避免先竖屏再旋转）；此处只同步 UI 状态，不再回锁当前方向
