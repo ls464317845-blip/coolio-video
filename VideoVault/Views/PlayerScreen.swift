@@ -50,6 +50,8 @@ struct PlayerScreen: View {
     @State private var isLongPressSpeed = false
     /// 本次点击由长按触发：避免长按松手后又误切换播放/暂停
     @State private var didTriggerLongPress = false
+    /// 长按结束后的标志复位 token（避免长按后系统不再补发 tap 导致下次点击被吞）
+    @State private var longPressToken = 0
 
     /// 是否显示系统状态栏：设置开启且控制层隐藏且未锁定时显示
     private var showSystemStatusBar: Bool {
@@ -436,11 +438,21 @@ struct PlayerScreen: View {
         guard isLongPressSpeed else { return }
         model.setSpeed(speedBeforeLongPress)
         isLongPressSpeed = false
+        // 长按松手后系统不一定补发 tap；延迟复位标志，既吞掉尾随 tap，又不影响下一次点击
+        let flag = $didTriggerLongPress
+        longPressToken += 1
+        let token = longPressToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard token == longPressToken else { return }
+            flag.wrappedValue = false
+        }
         flashHUD("已恢复 \(formatSpeed(model.speed))x", icon: "speedometer", autoHide: 0.9)
     }
 
     /// 退出/切集时若仍处于长按倍速状态，恢复原速，避免残留 3x。
     private func restoreLongPressSpeed() {
+        longPressToken += 1
+        didTriggerLongPress = false
         if isLongPressSpeed {
             model.setSpeed(speedBeforeLongPress)
             isLongPressSpeed = false
@@ -613,6 +625,8 @@ struct PlayerScreen: View {
     // MARK: - 播放进度
 
     private func handleTick(_ time: Double) {
+        // 私密视频不写入「继续播放」进度；每个视频按稳定唯一 ID 区分
+        guard !currentItem.isEncrypted else { return }
         guard settings.rememberProgress, model.duration > 1, time >= 1 else { return }
         guard abs(time - lastSavedTime) >= 1.5 else { return }
         guard time < model.duration - 2.0 else { return }
@@ -625,6 +639,7 @@ struct PlayerScreen: View {
         let t = model.currentTime
         let d = model.duration
         guard d > 1, t.isFinite, d.isFinite else { return }
+        guard !currentItem.isEncrypted else { return }
         if settings.rememberProgress, t >= 1, t < d - 2.0 {
             progress.update(id: currentItem.id, time: t, duration: d,
                             name: currentItem.name, sourceKey: currentItem.source.key)

@@ -16,9 +16,6 @@ struct VideosView: View {
     @EnvironmentObject private var crypto: CryptoManager
     @EnvironmentObject private var progress: PlaybackProgressStore
 
-    @AppStorage("vv.sort.field") private var sortFieldRaw = MediaSortField.name.rawValue
-    @AppStorage("vv.sort.ascending") private var sortAscending = true
-
     @State private var showImporter = false
     @State private var showFolderPicker = false
     @State private var isImporting = false
@@ -29,41 +26,28 @@ struct VideosView: View {
     @State private var logoPressCount = 0
     @State private var pendingVaultMove: VaultBatchRequest?
 
-    private var sortField: MediaSortField {
-        MediaSortField(rawValue: sortFieldRaw) ?? .name
-    }
-
-    /// 所有直接含视频的文件夹（平铺，跨来源）
+    /// 所有直接含视频的文件夹（平铺，跨来源），固定按名称升序
     private var sortedAllFolders: [MediaFolder] {
-        sortedFolders(library.allVideoFolders(), field: sortField, ascending: sortAscending)
+        sortedFolders(library.allVideoFolders(), field: .name, ascending: true)
     }
 
-    /// 最近一次未看完的播放记录（fraction 0.01~0.995），本地 / 私密视频都能恢复
+    /// 最近一次未看完的播放记录（fraction 0.01~0.995）。
+    /// 按需求只记录 / 恢复非私密视频：私密文件夹里的视频不进入「继续播放」。
+    /// 每个视频用「来源 + 相对路径」生成的稳定唯一 ID 判断，重复名称但不同文件夹的视频互不混淆。
     private var continueItem: VideoItem? {
         let candidates = progress.records
             .filter { $0.value.fraction > 0.01 && $0.value.fraction < 0.995 }
             .sorted { $0.value.updatedAt > $1.value.updatedAt }
         for (id, record) in candidates {
-            if let item = library.video(withID: id) { return item }
-
-            // 记录里保存过名称与来源：优先在对应来源里按名称找回
+            // 唯一 ID 精确匹配（只看普通视频池）
+            if let item = library.plainVideos.first(where: { $0.id == id }) { return item }
+            // 旧记录 ID 变化时：按记录里的名称/来源在普通视频池里找回
             if let name = record.videoName, !name.isEmpty {
-                let preferred = record.sourceKey == VideoSource.vault.key
-                    ? library.vaultVideos : library.plainVideos
-                let match = { (pool: [VideoItem]) -> VideoItem? in
-                    pool.first { $0.name == name || $0.name + ".vvenc" == name }
-                }
-                if let item = match(preferred) { return item }
-                let other = record.sourceKey == VideoSource.vault.key
-                    ? library.plainVideos : library.vaultVideos
-                if let item = match(other) { return item }
+                if let item = library.plainVideos.first(where: { $0.name == name }) { return item }
             }
-
-            // 最后按 ID 尾部的相对路径 / 文件名兜底（私密视频密文文件名带 .vvenc）
+            // 最后按 ID 尾部相对路径兜底
             let tail = (id as NSString).lastPathComponent
-            let plainName = tail.hasSuffix(".vvenc") ? String(tail.dropLast(6)) : tail
-            if let item = library.vaultVideos.first(where: { $0.name == plainName || $0.relativePath == tail }) { return item }
-            if let item = library.plainVideos.first(where: { $0.name == plainName || $0.relativePath == tail }) { return item }
+            if let item = library.plainVideos.first(where: { $0.name == tail || $0.relativePath == tail }) { return item }
         }
         return nil
     }
@@ -89,7 +73,6 @@ struct VideosView: View {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     headerCard
-                    sortStatusRow
                     ForEach(sortedAllFolders) { folder in
                         folderRow(folder)
                     }
@@ -261,20 +244,6 @@ struct VideosView: View {
         }
     }
 
-    private var sortStatusRow: some View {
-        HStack {
-            Text("文件夹")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Label("按\(sortField.title)\(sortAscending ? "升序" : "降序")", systemImage: sortAscending ? "arrow.up" : "arrow.down")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 4)
-        .padding(.top, 2)
-    }
-
     @ViewBuilder
     private func folderRow(_ folder: MediaFolder) -> some View {
         NavigationLink(value: FolderRoute(source: folder.source, path: folder.path, title: folder.name)) {
@@ -316,6 +285,7 @@ struct VideosView: View {
     private func importFiles(_ urls: [URL]) async {
         defer { isImporting = false }
         await library.importVideos(from: urls, toVault: false)
+        toast = "已导入 \(urls.count) 个视频"
     }
 
     /// 从系统相册导入视频（复制到本地媒体库）。
@@ -341,9 +311,6 @@ struct VideosView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            SortMenu()
-        }
         ToolbarItem(placement: .topBarTrailing) {
             Button { showFolderPicker = true } label: {
                 Image(systemName: "folder.badge.plus")
@@ -373,9 +340,6 @@ struct FolderBrowserView: View {
     @EnvironmentObject private var library: VideoLibrary
     @EnvironmentObject private var crypto: CryptoManager
 
-    @AppStorage("vv.sort.field") private var sortFieldRaw = MediaSortField.name.rawValue
-    @AppStorage("vv.sort.ascending") private var sortAscending = true
-
     @State private var playing: VideoItem?
     @State private var pendingVaultMove: VaultBatchRequest?
     @State private var toast: String?
@@ -385,16 +349,12 @@ struct FolderBrowserView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var showDeleteConfirm = false
 
-    private var sortField: MediaSortField {
-        MediaSortField(rawValue: sortFieldRaw) ?? .name
-    }
-
     private var toastBinding: Binding<Bool> {
         Binding(get: { toast != nil }, set: { if !$0 { toast = nil } })
     }
 
     private var videos: [VideoItem] {
-        sortedVideos(library.videosInFolder(source: route.source, path: route.path), field: sortField, ascending: sortAscending)
+        sortedVideos(library.videosInFolder(source: route.source, path: route.path), field: .name, ascending: true)
     }
 
     private var selectedItems: [VideoItem] {
@@ -421,12 +381,6 @@ struct FolderBrowserView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isSelecting ? DS.accent : .secondary)
                         Spacer()
-                        if !isSelecting {
-                            Label("按\(sortField.title)\(sortAscending ? "升序" : "降序")",
-                                  systemImage: sortAscending ? "arrow.up" : "arrow.down")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
                     }
                     .padding(.horizontal, 4)
                     .padding(.bottom, 2)
@@ -452,9 +406,6 @@ struct FolderBrowserView: View {
         .navigationTitle(route.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                SortMenu()
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 if !videos.isEmpty {
                     Button { toggleSelectionMode() } label: {
@@ -751,7 +702,9 @@ private struct VideoFilePicker: UIViewControllerRepresentable {
         host.view.backgroundColor = .clear
         let coordinator = context.coordinator
         host.onReady = { hostVC in
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.movie, .video])
+            // asCopy: true 会把文件复制进 App 沙盒，返回的 URL 无需 security scope，
+            // 避免「点打开后没反应」（选中后读取权限失效）的问题。
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audiovisualContent], asCopy: true)
             picker.delegate = coordinator
             picker.allowsMultipleSelection = true
             DispatchQueue.main.async { hostVC.present(picker, animated: false) }
