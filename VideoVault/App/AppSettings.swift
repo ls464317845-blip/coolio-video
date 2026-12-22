@@ -14,4 +14,6 @@ final class AppSettings: ObservableObject {
     @AppStorage("vv.defaultSpeed") var defaultSpeed: Double = 1.0
     @AppStorage("vv.rememberProgress") var rememberProgress: Bool = true
     @AppStorage("vv.loopPlayback") var loopPlayback: Bool = false
+    /// 解码器偏好（播放页与设置页均可切换）
+    @AppStorage("vv.decoderMode") var decoderMode: DecoderMode = .auto
 }

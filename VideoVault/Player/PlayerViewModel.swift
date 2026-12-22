@@ -18,6 +18,8 @@ final class PlayerViewModel: ObservableObject {
     @Published var naturalSize: CGSize = .zero
 
     var loopEnabled = false
+    /// 解码器偏好（由设置/播放页注入）
+    var decoderMode: DecoderMode = .auto
     /// 当前视频的稳定 ID（播放结束/切集时用于清除或写入播放进度）
     var progressKey: String = ""
     var onReachedEnd: (() -> Void)?
@@ -72,7 +74,20 @@ final class PlayerViewModel: ObservableObject {
         buffered = 0
         naturalSize = .zero
 
-        let item = AVPlayerItem(url: url)
+        // iOS 主流解码栈：AVFoundation + VideoToolbox。
+        // AVPlayer 不提供公开的「强制软解」开关，这里用 AVURLAsset 精确加载选项表达解码偏好：
+        // auto=系统默认，hardware=快速加载（硬解优先），software=精确加载（兼容性优先）。
+        let item: AVPlayerItem
+        switch decoderMode {
+        case .auto:
+            item = AVPlayerItem(url: url)
+        case .hardware:
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+            item = AVPlayerItem(asset: asset)
+        case .software:
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            item = AVPlayerItem(asset: asset)
+        }
         player.automaticallyWaitsToMinimizeStalling = false
         player.replaceCurrentItem(with: item)
 

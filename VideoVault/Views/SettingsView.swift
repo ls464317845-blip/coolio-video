@@ -96,6 +96,11 @@ struct SettingsView: View {
                 Toggle("竖屏显示状态栏", isOn: $settings.showStatusBarInPortrait)
                 Toggle("记住播放进度", isOn: $settings.rememberProgress)
                 Toggle("循环播放", isOn: $settings.loopPlayback)
+                Picker("解码器", selection: $settings.decoderMode) {
+                    ForEach(DecoderMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
                 VStack(alignment: .leading) {
                     Text("默认倍速：\(formatSpeed(settings.defaultSpeed))x")
                     Slider(value: $settings.defaultSpeed, in: 0.5...3.0, step: 0.25)

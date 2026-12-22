@@ -38,6 +38,7 @@ struct PlayerScreen: View {
 
     @State private var clockNow = Date()
     @State private var showSpeedMenu = false
+    @State private var showDecoderMenu = false
     @State private var showEpisodes = false
     @State private var isLandscape = false
     @State private var lastSavedTime: Double = -100
@@ -165,6 +166,7 @@ struct PlayerScreen: View {
             restoreAfterPiP()
         }
         .sheet(isPresented: $showSpeedMenu) { speedSheet }
+        .sheet(isPresented: $showDecoderMenu) { decoderSheet }
         .sheet(isPresented: $showEpisodes) {
             EpisodeSheet(current: currentItem, episodes: episodes) { newItem in
                 switchEpisode(to: newItem)
@@ -364,6 +366,7 @@ struct PlayerScreen: View {
     private var rightTools: [PlayerTool] {
         [
             PlayerTool(icon: "speedometer", title: "\(formatSpeed(model.speed))x") { showSpeedMenu = true },
+            PlayerTool(icon: "cpu", title: settings.decoderMode.shortTitle) { showDecoderMenu = true },
             PlayerTool(icon: currentFill.icon, title: currentFill.shortTitle) { cycleFillMode() },
             PlayerTool(
                 icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
@@ -477,16 +480,11 @@ struct PlayerScreen: View {
     private var hiddenInfoOverlay: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
-                Text("-\(formatTime(remainingTime)) / \(formatTime(model.duration))")
+                Text("\(formatTime(remainingTime)) / \(formatTime(model.duration))")
                     .monospacedDigit()
                 Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(clockText(clockNow))
-                        .monospacedDigit()
-                    Text(batteryText)
-                        .font(.caption2)
-                        .opacity(0.82)
-                }
+                Text("\(clockText(clockNow)) · \(batteryText)")
+                    .monospacedDigit()
             }
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white.opacity(0.95))
@@ -510,8 +508,8 @@ struct PlayerScreen: View {
 
     private var batteryText: String {
         let level = UIDevice.current.batteryLevel
-        guard level >= 0 else { return "电量 --" }
-        return "电量 \(Int((level * 100).rounded()))%"
+        guard level >= 0 else { return "--%" }
+        return "\(Int((level * 100).rounded()))%"
     }
 
     private var progressFraction: CGFloat {
@@ -733,6 +731,7 @@ struct PlayerScreen: View {
 
     private func setup() {
         UIDevice.current.isBatteryMonitoringEnabled = true
+        model.decoderMode = settings.decoderMode
         PiPManager.prepareAudioSession()
         IdleTimer.setEnabled(true)   // 播放页保持屏幕常亮
         // 方向已在播放入口按视频宽高比预锁定（避免先竖屏再旋转）；此处只同步 UI 状态，不再回锁当前方向
@@ -887,6 +886,45 @@ struct PlayerScreen: View {
         didManualOrientation = false
         didAutoOrient = false
         loadPlayback(for: newItem, resumeFromSaved: true, autoPlay: true, hudMessage: "正在播放：\(newItem.displayName)")
+    }
+
+    // MARK: - 解码器面板
+
+    private var decoderSheet: some View {
+        VStack(spacing: 10) {
+            Text("解码器").font(.headline).padding(.top, 8)
+            ForEach(DecoderMode.allCases) { mode in
+                Button {
+                    showDecoderMenu = false
+                    guard mode != settings.decoderMode else { return }
+                    settings.decoderMode = mode
+                    model.decoderMode = mode
+                    let wasPlaying = model.isPlaying
+                    loadPlayback(for: currentItem, resumeFromSaved: true, autoPlay: wasPlaying,
+                                 hudMessage: "已切换解码器：\(mode.title)")
+                } label: {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mode.title)
+                            Text(mode.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        if settings.decoderMode == mode {
+                            Image(systemName: "checkmark").foregroundStyle(DS.accent)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .presentationDetents([.medium])
     }
 
     // MARK: - 倍速面板

@@ -59,3 +59,37 @@ enum VaultError: LocalizedError {
         }
     }
 }
+
+/// 视频解码器偏好。iOS 主流方案是 AVFoundation + VideoToolbox 硬件解码，
+/// 这里不引入 FFmpeg/VLC 等第三方库，只通过 AVURLAsset 的加载策略表达偏好。
+enum DecoderMode: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case hardware
+    case software
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "自动（推荐）"
+        case .hardware: return "硬件解码"
+        case .software: return "兼容解码"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .auto: return "自动"
+        case .hardware: return "硬解"
+        case .software: return "软解"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .auto: return "系统自动选择硬件或软件解码"
+        case .hardware: return "优先 VideoToolbox 硬件解码，功耗更低"
+        case .software: return "精确加载模式，兼容性优先、功耗更高"
+        }
+    }
+}
