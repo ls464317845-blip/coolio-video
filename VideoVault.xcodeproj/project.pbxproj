@@ -20,6 +20,7 @@
 		3B6AA7BEB1C3ED63CE7A6DFA /* SystemVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75834E432E8D3AE6A423B31B /* SystemVolume.swift */; };
 		E4A7A6A2ACD3DAF9798451D2 /* PlayerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52B3DDED9040CFA5FB041BBE /* PlayerViewModel.swift */; };
 		4F16CB4FD05724DC8FB51B34 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D85AD78DF157C93D128B032C /* PlayerView.swift */; };
+		1B922010DDEDE61BF5C6BB13 /* SubtitleManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 258BCCF014D781AE81D5FA76 /* SubtitleManager.swift */; };
 		FB8ABCB321FB00E3C65B642A /* PictureInPictureController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 634524D4AC909DAA252CFF93 /* PictureInPictureController.swift */; };
 		22448B23CA817D2F4BFB4563 /* PiPManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E8EF1D32E1BBA73E5316D5E /* PiPManager.swift */; };
 		E0EA2612C55845C848BD1F73 /* PlayerTransform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80346E790D378C45F4E80281 /* PlayerTransform.swift */; };
@@ -48,6 +49,7 @@
 		75834E432E8D3AE6A423B31B /* SystemVolume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SystemVolume.swift"; sourceTree = "<group>"; };
 		52B3DDED9040CFA5FB041BBE /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerViewModel.swift"; sourceTree = "<group>"; };
 		D85AD78DF157C93D128B032C /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerView.swift"; sourceTree = "<group>"; };
+		258BCCF014D781AE81D5FA76 /* SubtitleManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SubtitleManager.swift"; sourceTree = "<group>"; };
 		634524D4AC909DAA252CFF93 /* PictureInPictureController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PictureInPictureController.swift"; sourceTree = "<group>"; };
 		6E8EF1D32E1BBA73E5316D5E /* PiPManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PiPManager.swift"; sourceTree = "<group>"; };
 		80346E790D378C45F4E80281 /* PlayerTransform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlayerTransform.swift"; sourceTree = "<group>"; };
@@ -126,6 +128,7 @@
 				75834E432E8D3AE6A423B31B /* SystemVolume.swift */,
 				52B3DDED9040CFA5FB041BBE /* PlayerViewModel.swift */,
 				D85AD78DF157C93D128B032C /* PlayerView.swift */,
+				258BCCF014D781AE81D5FA76 /* SubtitleManager.swift */,
 				634524D4AC909DAA252CFF93 /* PictureInPictureController.swift */,
 				6E8EF1D32E1BBA73E5316D5E /* PiPManager.swift */,
 				80346E790D378C45F4E80281 /* PlayerTransform.swift */,
@@ -233,6 +236,7 @@
 				3B6AA7BEB1C3ED63CE7A6DFA /* SystemVolume.swift in Sources */,
 				E4A7A6A2ACD3DAF9798451D2 /* PlayerViewModel.swift in Sources */,
 				4F16CB4FD05724DC8FB51B34 /* PlayerView.swift in Sources */,
+				1B922010DDEDE61BF5C6BB13 /* SubtitleManager.swift in Sources */,
 				FB8ABCB321FB00E3C65B642A /* PictureInPictureController.swift in Sources */,
 				22448B23CA817D2F4BFB4563 /* PiPManager.swift in Sources */,
 				E0EA2612C55845C848BD1F73 /* PlayerTransform.swift in Sources */,

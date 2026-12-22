@@ -110,6 +110,10 @@ struct SettingsView: View {
                         Text("\(formatSpeed(value))x").tag(value)
                     }
                 }
+                VStack(alignment: .leading) {
+                    Text("外挂字幕字号：\(Int(settings.subtitleFontSize))")
+                    Slider(value: $settings.subtitleFontSize, in: 12...32, step: 1)
+                }
                 Button {
                     progress.clearAll()
                     message = "已清除全部播放记录"

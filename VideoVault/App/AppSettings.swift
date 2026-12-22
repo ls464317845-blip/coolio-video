@@ -16,4 +16,6 @@ final class AppSettings: ObservableObject {
     @AppStorage("vv.loopPlayback") var loopPlayback: Bool = false
     /// 解码器偏好（播放页与设置页均可切换）
     @AppStorage("vv.decoderMode") var decoderMode: DecoderMode = .auto
+    /// 外部字幕（SRT / VTT 叠加层）字号
+    @AppStorage("vv.subtitleFontSize") var subtitleFontSize: Double = 18
 }

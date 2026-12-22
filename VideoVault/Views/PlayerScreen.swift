@@ -40,6 +40,7 @@ struct PlayerScreen: View {
     @State private var clockNow = Date()
     @State private var showSpeedMenu = false
     @State private var showDecoderMenu = false
+    @State private var showSubtitleMenu = false
     @State private var showEpisodes = false
     @State private var isLandscape = false
     @State private var lastSavedTime: Double = -100
@@ -130,10 +131,38 @@ struct PlayerScreen: View {
             )
             .ignoresSafeArea()
 
+            // 外部字幕叠加层（内嵌字幕由 AVPlayerLayer 原生渲染，不经过这里）
+            if let text = model.subtitleText {
+                subtitleOverlay(text)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
             if let text = hudText {
                 HUDView(text: text, icon: hudIcon, progress: hudProgress)
                     .allowsHitTesting(false)
                     .transition(.opacity)
+            }
+
+            // 缓冲加载指示：错误面板出现时不再叠加
+            if model.isBuffering, model.playbackError == nil {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                    Text("缓冲中…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(18)
+                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+
+            // 播放失败面板：重试 / 返回
+            if let error = model.playbackError {
+                playbackErrorPanel(error)
             }
 
             if model.isLocked {
@@ -175,6 +204,7 @@ struct PlayerScreen: View {
         }
         .sheet(isPresented: $showSpeedMenu) { speedSheet }
         .sheet(isPresented: $showDecoderMenu) { decoderSheet }
+        .sheet(isPresented: $showSubtitleMenu) { subtitleSheet }
         .sheet(isPresented: $showEpisodes) {
             EpisodeSheet(current: currentItem, episodes: episodes) { newItem in
                 switchEpisode(to: newItem)
@@ -375,6 +405,9 @@ struct PlayerScreen: View {
         [
             PlayerTool(icon: "speedometer", title: "\(formatSpeed(model.speed))x") { showSpeedMenu = true },
             PlayerTool(icon: "cpu", title: settings.decoderMode.shortTitle) { showDecoderMenu = true },
+            PlayerTool(icon: "captions.bubble", title: "字幕", tint: model.hasActiveSubtitle ? DS.accent : .white) {
+                showSubtitleMenu = true
+            },
             PlayerTool(icon: currentFill.icon, title: currentFill.shortTitle) { cycleFillMode() },
             PlayerTool(
                 icon: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
@@ -777,6 +810,11 @@ struct PlayerScreen: View {
             tempURL = url
             if let old, old != url { library.removeTemporaryFile(old) }
             model.load(url: url)
+            // 同目录外部字幕候选（与视频同名时自动启用）
+            model.setExternalSubtitleCandidates(
+                library.externalSubtitleURLs(for: item),
+                videoName: item.name
+            )
             model.setSpeed(settings.defaultSpeed)
             if resumeFromSaved, settings.rememberProgress {
                 let saved = progress.time(for: item.id)
@@ -906,6 +944,134 @@ struct PlayerScreen: View {
         loadPlayback(for: newItem, resumeFromSaved: true, autoPlay: true, hudMessage: "正在播放：\(newItem.displayName)")
     }
 
+    // MARK: - 字幕叠加层 / 错误面板 / 字幕面板
+
+    /// 外部字幕（SRT / VTT）叠加显示：字号可在设置中调整。
+    private func subtitleOverlay(_ text: String) -> some View {
+        VStack {
+            Spacer(minLength: 0)
+            Text(text)
+                .font(.system(size: CGFloat(settings.subtitleFontSize), weight: .medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .shadow(color: .black.opacity(0.6), radius: 4, y: 1)
+                .padding(.horizontal, 28)
+                .padding(.bottom, subtitleBottomPadding)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .ignoresSafeArea()
+    }
+
+    /// 避开控制层 / 细进度条 / Home 指示条的字幕底部留白。
+    private var subtitleBottomPadding: CGFloat {
+        if model.isLocked { return isLandscape ? 56 : 84 }
+        if model.showControls { return isLandscape ? 128 : 176 }
+        return isLandscape ? 36 : 56
+    }
+
+    private func playbackErrorPanel(_ message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 34))
+                .foregroundStyle(.orange)
+            Text("播放失败")
+                .font(.headline)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+            HStack(spacing: 12) {
+                Button("重试") { retryPlayback() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DS.accent)
+                Button("返回", role: .cancel) { exitPlayer() }
+                    .buttonStyle(.bordered)
+            }
+            .font(.body.weight(.medium))
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: 340)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+        }
+        .foregroundStyle(.white)
+        .transition(.opacity)
+    }
+
+    private func retryPlayback() {
+        loadPlayback(for: currentItem, resumeFromSaved: true, autoPlay: true, hudMessage: "正在重试…")
+    }
+
+    /// 字幕 / 音轨面板：关闭、内嵌字幕轨、外部字幕文件、音轨切换。
+    private var subtitleSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("字幕").font(.headline).padding(.top, 14)
+                trackRow(title: "关闭", icon: "captions.bubble",
+                         selected: model.selectedSubtitleID == nil) {
+                    model.selectSubtitle(id: nil)
+                }
+                ForEach(model.subtitleOptions) { option in
+                    trackRow(title: option.title,
+                             icon: option.id.hasPrefix("x") ? "doc.text" : "captions.bubble",
+                             selected: model.selectedSubtitleID == option.id) {
+                        model.selectSubtitle(id: option.id)
+                        flashHUD("字幕：\(option.title)", icon: "captions.bubble")
+                    }
+                }
+                if model.subtitleOptions.isEmpty {
+                    Text("未找到字幕。支持视频内嵌字幕，以及同目录下的 .srt / .vtt 字幕文件（与视频同名时自动启用）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 8)
+                }
+
+                if model.audioOptions.count > 1 {
+                    Text("音轨").font(.headline).padding(.top, 16)
+                    ForEach(model.audioOptions) { option in
+                        trackRow(title: option.title, icon: "waveform",
+                                 selected: model.selectedAudioID == option.id) {
+                            model.selectAudio(id: option.id)
+                            flashHUD("音轨：\(option.title)", icon: "waveform")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func trackRow(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .frame(width: 22)
+                    .foregroundStyle(selected ? DS.accent : .primary)
+                Text(title)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(DS.accent)
+                }
+            }
+            .padding(.vertical, 10)
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - 解码器面板
 
     private var decoderSheet: some View {
@@ -1024,7 +1190,7 @@ private struct PlayerToolButton: View {
                 }
             }
             .foregroundStyle(tint)
-            .frame(minWidth: 42, maxWidth: expand ? .infinity : nil)
+            .frame(minWidth: 34, maxWidth: expand ? .infinity : nil)
             .frame(height: 44)
             .contentShape(Rectangle())
         }

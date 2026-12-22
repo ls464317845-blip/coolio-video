@@ -3,6 +3,12 @@ import AVFoundation
 import Combine
 import SwiftUI
 
+/// 音轨 / 字幕轨选项（供播放页面板展示）。
+struct TrackOption: Identifiable, Hashable {
+    let id: String
+    let title: String
+}
+
 /// 播放器状态与逻辑，参考开源播放器（VLC / Infuse / nPlayer）设计。
 final class PlayerViewModel: ObservableObject {
     let player = AVPlayer()
@@ -16,6 +22,35 @@ final class PlayerViewModel: ObservableObject {
     @Published var showControls = true
     /// 视频自然尺寸（宽高比），用于自动判断横屏 / 竖屏播放
     @Published var naturalSize: CGSize = .zero
+
+    // MARK: 缓冲 / 错误状态
+    /// 缓冲中（播放缓冲耗尽或画面停滞），播放页显示加载指示
+    @Published var isBuffering = false
+    /// 播放失败原因；非 nil 时播放页显示错误面板（重试 / 返回）
+    @Published var playbackError: String?
+
+    // MARK: 字幕 / 音轨
+    /// 可选字幕轨（内嵌 + 外部文件合并后的展示列表）
+    @Published var subtitleOptions: [TrackOption] = []
+    /// 当前字幕选择；nil = 关闭
+    @Published var selectedSubtitleID: String?
+    /// 可选音轨
+    @Published var audioOptions: [TrackOption] = []
+    /// 当前音轨选择
+    @Published var selectedAudioID: String?
+    /// 外部字幕当前应显示的文本（内嵌字幕由 AVPlayerLayer 原生渲染，不走这里）
+    @Published var subtitleText: String?
+
+    var hasActiveSubtitle: Bool { selectedSubtitleID != nil }
+
+    private var subtitleGroup: AVMediaSelectionGroup?
+    private var audioGroup: AVMediaSelectionGroup?
+    private var embeddedSubtitleOptions: [AVMediaSelectionOption] = []
+    private var embeddedAudioOptions: [AVMediaSelectionOption] = []
+    private var externalCandidates: [URL] = []
+    private var activeExternalCues: [SubtitleCue] = []
+    private var externalLoadToken = 0
+    private var selectionsLoadedItem: AVPlayerItem?
 
     var loopEnabled = false
     /// 解码器偏好（由设置/播放页注入）
@@ -51,6 +86,11 @@ final class PlayerViewModel: ObservableObject {
             if t.isFinite, abs(t - self.currentTime) > 0.001 {
                 self.currentTime = t
             }
+            // 外部字幕跟随播放时间刷新
+            if t.isFinite {
+                let next = SubtitleManager.text(at: t, in: self.activeExternalCues)
+                if next != self.subtitleText { self.subtitleText = next }
+            }
         }
     }
 
@@ -73,6 +113,20 @@ final class PlayerViewModel: ObservableObject {
         currentTime = 0
         buffered = 0
         naturalSize = .zero
+        isBuffering = false
+        playbackError = nil
+        subtitleGroup = nil
+        audioGroup = nil
+        embeddedSubtitleOptions = []
+        embeddedAudioOptions = []
+        subtitleOptions = []
+        audioOptions = []
+        selectedSubtitleID = nil
+        selectedAudioID = nil
+        activeExternalCues = []
+        subtitleText = nil
+        externalLoadToken += 1
+        selectionsLoadedItem = nil
 
         // iOS 主流解码栈：AVFoundation + VideoToolbox。
         // AVPlayer 不提供公开的「强制软解」开关，这里用 AVURLAsset 精确加载选项表达解码偏好：
@@ -106,7 +160,16 @@ final class PlayerViewModel: ObservableObject {
         item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak item] status in
-                guard let self, let item, status == .readyToPlay else { return }
+                guard let self, let item, self.player.currentItem === item else { return }
+                if status == .failed {
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    self.playbackError = item.error?.localizedDescription ?? "无法播放该文件，可能格式不受支持或文件已损坏"
+                    return
+                }
+                guard status == .readyToPlay else { return }
+                self.playbackError = nil
+                self.isBuffering = false
                 let d = item.duration.seconds
                 if d.isFinite, d > 0 { self.duration = d }
                 if let pending = self.pendingSeek {
@@ -116,6 +179,32 @@ final class PlayerViewModel: ObservableObject {
                 if self.isPlaying {
                     self.player.rate = Float(self.speed)
                 }
+                self.loadMediaSelections(for: item)
+            }
+            .store(in: &itemCancellables)
+
+        // 缓冲状态：耗尽 → 显示加载；跟上 / 恢复 → 隐藏
+        item.publisher(for: \.playbackBufferEmpty)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak item] empty in
+                guard let self, let item, self.player.currentItem === item, empty else { return }
+                self.isBuffering = true
+            }
+            .store(in: &itemCancellables)
+
+        item.publisher(for: \.playbackLikelyToKeepUp)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak item] keepUp in
+                guard let self, let item, self.player.currentItem === item, keepUp else { return }
+                self.isBuffering = false
+            }
+            .store(in: &itemCancellables)
+
+        item.publisher(for: \.playbackStalled)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak item] stalled in
+                guard let self, let item, self.player.currentItem === item else { return }
+                self.isBuffering = stalled
             }
             .store(in: &itemCancellables)
 
@@ -141,6 +230,121 @@ final class PlayerViewModel: ObservableObject {
                 self.isPlaying = false
                 if self.duration > 0 { self.currentTime = self.duration }
                 self.onReachedEnd?()
+            }
+        }
+    }
+
+    // MARK: - 字幕 / 音轨
+
+    /// readyToPlay 后异步加载内嵌字幕组与音轨组（每个 item 只加载一次）。
+    private func loadMediaSelections(for item: AVPlayerItem) {
+        guard selectionsLoadedItem !== item else { return }
+        selectionsLoadedItem = item
+        let asset = item.asset
+
+        asset.loadMediaSelectionGroup(for: .subtitle) { [weak self, weak item] group, _ in
+            guard let self, let item, self.player.currentItem === item else { return }
+            DispatchQueue.main.async {
+                guard self.player.currentItem === item else { return }
+                self.subtitleGroup = group
+                self.embeddedSubtitleOptions = group?.options ?? []
+                self.rebuildSubtitleOptions()
+            }
+        }
+
+        asset.loadMediaSelectionGroup(for: .audible) { [weak self, weak item] group, _ in
+            guard let self, let item, self.player.currentItem === item else { return }
+            DispatchQueue.main.async {
+                guard self.player.currentItem === item else { return }
+                self.audioGroup = group
+                let options = group?.options ?? []
+                self.embeddedAudioOptions = options
+                self.audioOptions = options.enumerated().map { idx, option in
+                    TrackOption(id: "a\(idx)", title: Self.optionTitle(option, fallback: "音轨 \(idx + 1)"))
+                }
+                if let selected = group?.selectedOption,
+                   let idx = options.firstIndex(where: { $0 === selected }) {
+                    self.selectedAudioID = "a\(idx)"
+                } else {
+                    self.selectedAudioID = options.isEmpty ? nil : "a0"
+                }
+            }
+        }
+    }
+
+    private func rebuildSubtitleOptions() {
+        var list: [TrackOption] = embeddedSubtitleOptions.enumerated().map { idx, option in
+            TrackOption(id: "e\(idx)", title: Self.optionTitle(option, fallback: "字幕轨 \(idx + 1)"))
+        }
+        list.append(contentsOf: externalCandidates.map { url in
+            TrackOption(id: "x:" + url.path, title: url.lastPathComponent)
+        })
+        subtitleOptions = list
+    }
+
+    private static func optionTitle(_ option: AVMediaSelectionOption, fallback: String) -> String {
+        if !option.displayName.isEmpty { return option.displayName }
+        if let language = option.commonLanguage, !language.isEmpty { return language }
+        if let code = option.locale?.languageCode, !code.isEmpty { return code }
+        return fallback
+    }
+
+    /// 播放页注入同目录外部字幕候选文件；存在与视频同名的字幕时自动启用。
+    func setExternalSubtitleCandidates(_ urls: [URL], videoName: String?) {
+        externalCandidates = urls
+        rebuildSubtitleOptions()
+        guard selectedSubtitleID == nil, let videoName else { return }
+        let base = (videoName as NSString).deletingPathExtension.lowercased()
+        if let match = urls.first(where: {
+            $0.deletingPathExtension().lastPathComponent.lowercased() == base
+        }) {
+            selectSubtitle(id: "x:" + match.path)
+        }
+    }
+
+    /// 选择字幕；nil 关闭。内嵌走 AVMediaSelectionGroup，外部文件解析后叠加渲染。
+    func selectSubtitle(id: String?) {
+        activeExternalCues = []
+        subtitleText = nil
+        if let id, id.hasPrefix("x:") {
+            if let group = subtitleGroup { player.currentItem?.select(nil, for: group) }
+            selectedSubtitleID = id
+            activateExternalSubtitle(at: URL(fileURLWithPath: String(id.dropFirst(2))))
+            return
+        }
+        if let id, id.hasPrefix("e"), let index = Int(id.dropFirst()),
+           index < embeddedSubtitleOptions.count, let group = subtitleGroup {
+            player.currentItem?.select(embeddedSubtitleOptions[index], for: group)
+            selectedSubtitleID = id
+            return
+        }
+        if let group = subtitleGroup { player.currentItem?.select(nil, for: group) }
+        selectedSubtitleID = nil
+    }
+
+    /// 切换音轨（仅内嵌音轨；nil 恢复默认第一轨）。
+    func selectAudio(id: String?) {
+        guard let group = audioGroup else { return }
+        if let id, let index = Int(id.dropFirst()), index < embeddedAudioOptions.count {
+            player.currentItem?.select(embeddedAudioOptions[index], for: group)
+            selectedAudioID = id
+        } else if !embeddedAudioOptions.isEmpty {
+            player.currentItem?.select(embeddedAudioOptions[0], for: group)
+            selectedAudioID = "a0"
+        }
+    }
+
+    private func activateExternalSubtitle(at url: URL) {
+        externalLoadToken += 1
+        let token = externalLoadToken
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let cues = SubtitleManager.parse(fileURL: url)
+            DispatchQueue.main.async {
+                guard let self, self.externalLoadToken == token else { return }
+                self.activeExternalCues = cues
+                self.subtitleText = cues.isEmpty
+                    ? nil
+                    : SubtitleManager.text(at: self.currentTime, in: cues)
             }
         }
     }
@@ -212,6 +416,7 @@ final class PlayerViewModel: ObservableObject {
     func stop() {
         player.pause()
         isPlaying = false
+        isBuffering = false
         player.replaceCurrentItem(with: nil)
     }
 }

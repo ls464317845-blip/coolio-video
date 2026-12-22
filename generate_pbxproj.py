@@ -20,6 +20,7 @@ SWIFT_FILES = [
     "Player/SystemVolume.swift",
     "Player/PlayerViewModel.swift",
     "Player/PlayerView.swift",
+    "Player/SubtitleManager.swift",
     "Player/PictureInPictureController.swift",
     "Player/PiPManager.swift",
     "Player/PlayerTransform.swift",

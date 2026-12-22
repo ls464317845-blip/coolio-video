@@ -34,6 +34,7 @@ final class VideoLibrary: ObservableObject {
     /// App 自带根目录名
     static let rootFolderName = "XSPlayer"
     private static let videoExts: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "wmv", "flv", "webm"]
+    private static let subtitleExts: Set<String> = ["srt", "vtt"]
     private static let vaultFolderName = ".Private"
     private static let legacyVaultFolderName = "Private"
 
@@ -829,6 +830,33 @@ final class VideoLibrary: ObservableObject {
     func removeTemporaryFile(_ url: URL?) {
         guard let url else { return }
         try? fm.removeItem(at: url)
+    }
+
+    /// 查找视频同目录下的外部字幕文件（.srt / .vtt）。
+    /// 与视频同名的排最前（自动启用），其余按名称排序供手动选择。
+    /// 私密视频（密文，无明文同目录）不查找。
+    func externalSubtitleURLs(for item: VideoItem) -> [URL] {
+        guard !item.isEncrypted else { return [] }
+        guard let src = sourceURL(for: item) else { return [] }
+        let dir = src.deletingLastPathComponent()
+        let didAccess = dir.startAccessingSecurityScopedResource()
+        defer { if didAccess { dir.stopAccessingSecurityScopedResource() } }
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let base = (item.name as NSString).deletingPathExtension.lowercased()
+        let subs = files.filter {
+            Self.subtitleExts.contains($0.pathExtension.lowercased())
+                && (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile != false
+        }
+        return subs.sorted { a, b in
+            let aMatch = a.deletingPathExtension().lastPathComponent.lowercased() == base
+            let bMatch = b.deletingPathExtension().lastPathComponent.lowercased() == base
+            if aMatch != bMatch { return aMatch }
+            return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
+        }
     }
 
     /// 预判视频是否横屏：在进入播放页前读取视频轨道的自然尺寸（含旋转变换）。
