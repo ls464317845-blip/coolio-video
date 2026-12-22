@@ -53,26 +53,32 @@ struct FolderPicker: UIViewControllerRepresentable {
                 controller.dismiss(animated: true) { self.parent.onDismiss() }
                 return
             }
+            // 用户选中的这一刻权限一定有效：立即开启安全作用域访问并生成 bookmark。
+            // 不再用 isDirectoryKey / hasDirectoryPath 做校验：部分文件提供者在安全作用域下
+            // 读取资源值会失败，导致「选了文件夹却被当成文件拒绝」而无法保存。
+            // 选择器本身配置为 [.folder]，返回的一定是目录。
             let didAccess = url.startAccessingSecurityScopedResource()
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
-            guard (values?.isDirectory ?? url.hasDirectoryPath) else {
-                if didAccess { url.stopAccessingSecurityScopedResource() }
-                controller.dismiss(animated: true) {
-                    self.parent.onReject(VaultError.notFolder.localizedDescription)
-                }
-                return
-            }
-            // 关键：在用户选中的这一刻（picker 仍在前台）生成 bookmark，避免 dismiss 后权限失效
             do {
-                let data = try url.bookmarkData(
+                // 优先最小化 bookmark；个别文件提供者不支持时退回默认选项
+                let data: Data
+                if let minimal = try? url.bookmarkData(
                     options: [.minimalBookmark],
                     includingResourceValuesForKeys: nil,
                     relativeTo: nil
-                )
-                controller.dismiss(animated: true) {
-                    self.parent.onPick(url, data)
-                    if didAccess { url.stopAccessingSecurityScopedResource() }
+                ) {
+                    data = minimal
+                } else {
+                    data = try url.bookmarkData(
+                        options: [],
+                        includingResourceValuesForKeys: nil,
+                        relativeTo: nil
+                    )
                 }
+                // 先在回调里把 (URL, bookmark) 交给上层：上层会立刻用 bookmark 解析出
+                // 新的安全作用域 URL 并同步落盘，不依赖选择器关闭后的临时权限。
+                self.parent.onPick(url, data)
+                if didAccess { url.stopAccessingSecurityScopedResource() }
+                controller.dismiss(animated: true)
             } catch {
                 if didAccess { url.stopAccessingSecurityScopedResource() }
                 controller.dismiss(animated: true) {

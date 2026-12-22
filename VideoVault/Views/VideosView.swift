@@ -172,11 +172,18 @@ struct VideosView: View {
         }
         .sheet(isPresented: $showFolderPicker) {
             FolderPicker { url, bookmark in
-                library.authorizeFolder(url, bookmarkData: bookmark)
+                let result = library.authorizeFolder(url: url, bookmarkData: bookmark)
                 showFolderPicker = false
-            } onReject: { message in
-                library.errorMessage = message
+                let text = result.error ?? "已添加授权文件夹：\(result.name)"
+                // 等 sheet 完全收起后再弹提示，避免提示被正在消失的 sheet 吞掉
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    toast = text
+                }
+            } onReject: { reason in
                 showFolderPicker = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    toast = reason
+                }
             } onDismiss: {
                 showFolderPicker = false
             }

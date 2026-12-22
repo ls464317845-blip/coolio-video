@@ -191,9 +191,18 @@ final class PlayerViewModel: ObservableObject {
 
     func setSpeed(_ value: Double) {
         speed = value
-        if isPlaying {
+        // 播放中立即生效；暂停时只记录倍率，恢复播放时按该倍率启动
+        if isPlaying || player.timeControlStatus == .playing || player.rate != 0 {
             player.rate = Float(value)
         }
+    }
+
+    /// 以指定倍速立即开始播放（长按快播用）：不管当前是播放、暂停还是缓冲中都直接生效。
+    func playAtSpeed(_ value: Double) {
+        let clamped = max(0.1, value)
+        speed = clamped
+        isPlaying = true
+        player.playImmediately(atRate: Float(clamped))
     }
 
     func rewindToStart() {

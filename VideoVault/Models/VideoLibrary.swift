@@ -116,54 +116,91 @@ final class VideoLibrary: ObservableObject {
 
     // MARK: - 授权文件夹（bookmark 持久化）
 
-    /// 由 FolderPicker 选中文件夹后调用：只接受文件夹；保存 bookmark、立即解析访问、刷新。
-    func authorizeFolder(_ url: URL) {
-        let didAccess = url.startAccessingSecurityScopedResource()
+    /// 由 FolderPicker 选中文件夹后调用：保存 bookmark、立即解析访问、刷新。
+    @discardableResult
+    func authorizeFolder(_ url: URL) -> (name: String, error: String?) {
         do {
             let data = try url.bookmarkData(
                 options: [.minimalBookmark],
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
-            authorizeFolder(url, bookmarkData: data, didStartAccess: didAccess)
+            return authorizeFolder(url: url, bookmarkData: data)
         } catch {
-            if didAccess { url.stopAccessingSecurityScopedResource() }
-            errorMessage = "授权文件夹失败：\(error.localizedDescription)"
+            return (url.lastPathComponent, "授权文件夹失败：\(error.localizedDescription)")
         }
     }
 
-    /// 由选择器在创建 bookmark 后调用：bookmark 必须在用户选中目录时立即生成，
-    /// 延迟到选择器 dismiss 后再生成可能失败，导致「选了但保存不了」。
-    func authorizeFolder(_ url: URL, bookmarkData data: Data, didStartAccess: Bool? = nil) {
-        let didAccess = didStartAccess ?? url.startAccessingSecurityScopedResource()
-        let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
-        let isDirectory = values?.isDirectory ?? url.hasDirectoryPath
-        guard isDirectory else {
-            if didAccess { url.stopAccessingSecurityScopedResource() }
-            errorMessage = VaultError.notFolder.localizedDescription
-            return
+    /// 由 FolderPicker 在用户选中当下生成 bookmark 后调用。
+    /// 关键：不依赖选择器给的 URL 的临时权限，而是用 bookmark 立即解析出一个新的
+    /// 安全作用域 URL 并保持访问，然后同步写入 UserDefaults。这样即使选择器随即关闭、
+    /// App 重启，授权文件夹仍然可用。
+    /// 不再校验 isDirectoryKey：选择器已限定 [.folder]，某些文件提供者下资源值读取会失败，
+    /// 之前正是这个校验把合法文件夹误拒，导致「选了但保存不了」。
+    /// 返回 nil error 表示保存成功。
+    @discardableResult
+    func authorizeFolder(url: URL, bookmarkData data: Data) -> (name: String, error: String?) {
+        var stale = false
+        let resolved: URL
+        if let resolvedURL = try? URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) {
+            resolved = resolvedURL
+        } else {
+            // 解析失败也先把选择器的 URL 用起来，bookmark 照样落盘，下次启动再解析
+            resolved = url
         }
-        do {
-            let name = url.lastPathComponent
-            if let index = authorizedFolders.firstIndex(where: { $0.name == name }) {
-                let old = authorizedFolders[index]
-                if resolvedFolderURLs[old.id] != url {
-                    resolvedFolderURLs[old.id]?.stopAccessingSecurityScopedResource()
-                }
-                authorizedFolders[index] = AuthorizedFolder(id: old.id, name: name, bookmarkData: data)
-                resolvedFolderURLs[old.id] = url
-            } else {
-                let folder = AuthorizedFolder(id: UUID(), name: name, bookmarkData: data)
-                authorizedFolders.append(folder)
-                resolvedFolderURLs[folder.id] = url
+        // 保持访问（结果存入 resolvedFolderURLs；后续扫描/播放都走这个地址）
+        let didAccess = resolved.startAccessingSecurityScopedResource()
+
+        let name: String = {
+            let n = resolved.lastPathComponent
+            if !n.isEmpty { return n }
+            return url.lastPathComponent.isEmpty ? "授权文件夹" : url.lastPathComponent
+        }()
+
+        // stale 时顺手重签 bookmark
+        let storedData: Data
+        if stale, let fresh = try? resolved.bookmarkData(
+            options: [.minimalBookmark],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            storedData = fresh
+        } else {
+            storedData = data
+        }
+
+        // 去重：优先按解析后的真实路径，其次按名称，更新为最新 bookmark
+        let existingIndex = authorizedFolders.firstIndex { folder in
+            if let old = resolvedFolderURLs[folder.id],
+               old.standardizedFileURL.path == resolved.standardizedFileURL.path {
+                return true
             }
-            _ = didAccess
-            persistBookmarks()
-            refresh()
-        } catch {
-            if didAccess { url.stopAccessingSecurityScopedResource() }
-            errorMessage = "授权文件夹失败：\(error.localizedDescription)"
+            return folder.name == name
         }
+        if let index = existingIndex {
+            let old = authorizedFolders[index]
+            if let oldURL = resolvedFolderURLs[old.id],
+               oldURL.standardizedFileURL != resolved.standardizedFileURL {
+                oldURL.stopAccessingSecurityScopedResource()
+            }
+            authorizedFolders[index] = AuthorizedFolder(id: old.id, name: name, bookmarkData: storedData)
+            resolvedFolderURLs[old.id] = resolved
+        } else {
+            let folder = AuthorizedFolder(id: UUID(), name: name, bookmarkData: storedData)
+            authorizedFolders.append(folder)
+            resolvedFolderURLs[folder.id] = resolved
+        }
+
+        _ = didAccess
+        // 立即落盘，后续页面关闭/重启都不会丢
+        persistBookmarks()
+        refresh()
+        return (name, nil)
     }
 
     func removeAuthorizedFolder(_ folder: AuthorizedFolder) {

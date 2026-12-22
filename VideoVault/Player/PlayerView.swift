@@ -23,7 +23,11 @@ final class PlayerSurfaceHandle {
 final class PlayerLayerView: UIView {
     let playerLayer = AVPlayerLayer()
 
-    var isInteractionEnabled = true
+    var isInteractionEnabled = true {
+        didSet {
+            if !isInteractionEnabled { cancelSpeedLongPress() }
+        }
+    }
 
     var onTap: (() -> Void)?
     var onDoubleTap: (() -> Void)?
@@ -33,6 +37,9 @@ final class PlayerLayerView: UIView {
     var onTwoFingerBegan: (() -> Void)?
     var onTwoFingerChanged: ((CGFloat, CGPoint) -> Void)?
     var onTwoFingerEnded: (() -> Void)?
+    /// 长按画面临时倍速播放（规避播放键触摸层不生效的问题；与播放键长按共用同一套逻辑）
+    var onSpeedLongPressBegan: (() -> Void)?
+    var onSpeedLongPressEnded: (() -> Void)?
     var baselineProvider: ((PanAxis) -> CGFloat)?
 
     private enum TouchMode {
@@ -54,6 +61,10 @@ final class PlayerLayerView: UIView {
     private var lastTapTime: TimeInterval = 0
     private var singleTapWork: DispatchWorkItem?
 
+    // 长按倍速状态
+    private var speedLongPressWork: DispatchWorkItem?
+    private var speedLongPressActive = false
+
     // 双指状态
     private var twoStartDistance: CGFloat = 1
     private var twoStartMidpoint: CGPoint = .zero
@@ -74,6 +85,35 @@ final class PlayerLayerView: UIView {
 
     deinit {
         singleTapWork?.cancel()
+        speedLongPressWork?.cancel()
+    }
+
+    // MARK: - 长按倍速（画面区域）
+
+    /// 单指按住不动 0.35 秒触发临时倍速；一旦移动超过阈值或抬起就取消/结束。
+    private func scheduleSpeedLongPress() {
+        speedLongPressWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.mode == .single,
+                  self.tapCandidate,
+                  !self.didMove,
+                  self.isInteractionEnabled else { return }
+            self.speedLongPressActive = true
+            self.tapCandidate = false
+            self.onSpeedLongPressBegan?()
+        }
+        speedLongPressWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func cancelSpeedLongPress() {
+        speedLongPressWork?.cancel()
+        speedLongPressWork = nil
+        if speedLongPressActive {
+            speedLongPressActive = false
+            onSpeedLongPressEnded?()
+        }
     }
 
     override func layoutSubviews() {
@@ -108,6 +148,7 @@ final class PlayerLayerView: UIView {
                 singleTapWork = nil
                 tapCandidate = false
             }
+            cancelSpeedLongPress()
             mode = .twoFinger
             let points = orderedTouches.prefix(2).map { $0.location(in: self) }
             twoStartDistance = max(distance(points[0], points[1]), 1)
@@ -120,11 +161,15 @@ final class PlayerLayerView: UIView {
             tapCandidate = true
             singleStartPoint = orderedTouches[0].location(in: self)
             singleStartTime = CACurrentMediaTime()
+            scheduleSpeedLongPress()
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isInteractionEnabled, !orderedTouches.isEmpty else { return }
+
+        // 长按倍速生效期间忽略移动，画面不缩放/不调亮度音量/不拖进度，直到松手
+        if speedLongPressActive { return }
 
         if mode == .twoFinger {
             let active = orderedTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
@@ -147,6 +192,9 @@ final class PlayerLayerView: UIView {
             // 触摸抖动阈值，超过后才判定手势方向
             if !didMove && hypot(dx, dy) < 10 { return }
             didMove = true
+            // 开始滑动后取消尚未成立的长按倍速
+            speedLongPressWork?.cancel()
+            speedLongPressWork = nil
             let axis: PanAxis
             if abs(dx) > abs(dy) * 1.2 {
                 axis = .seek
@@ -185,6 +233,15 @@ final class PlayerLayerView: UIView {
     private func finishTouches(_ touches: Set<UITouch>, cancelled: Bool) {
         let wasTwoFinger = (mode == .twoFinger)
         orderedTouches.removeAll { touches.contains($0) }
+
+        // 长按倍速期间松手（或被打断）：结束倍速、恢复原速，且不触发单击/双击
+        speedLongPressWork?.cancel()
+        speedLongPressWork = nil
+        if speedLongPressActive {
+            speedLongPressActive = false
+            tapCandidate = false
+            onSpeedLongPressEnded?()
+        }
 
         if wasTwoFinger {
             let remaining = orderedTouches.filter { $0.phase != .ended && $0.phase != .cancelled }.count
@@ -258,6 +315,8 @@ struct PlayerView: UIViewRepresentable {
     let onTwoFingerBegan: () -> Void
     let onTwoFingerChanged: (CGFloat, CGPoint) -> Void
     let onTwoFingerEnded: () -> Void
+    let onSpeedLongPressBegan: () -> Void
+    let onSpeedLongPressEnded: () -> Void
     let baselineProvider: (PanAxis) -> CGFloat
 
     func makeUIView(context: Context) -> PlayerLayerView {
@@ -286,6 +345,8 @@ struct PlayerView: UIViewRepresentable {
         view.onTwoFingerBegan = onTwoFingerBegan
         view.onTwoFingerChanged = onTwoFingerChanged
         view.onTwoFingerEnded = onTwoFingerEnded
+        view.onSpeedLongPressBegan = onSpeedLongPressBegan
+        view.onSpeedLongPressEnded = onSpeedLongPressEnded
         view.baselineProvider = baselineProvider
     }
 }

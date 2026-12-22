@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import Combine
 import UIKit
+import QuartzCore
 
 /// 全屏播放器页面（参考主流本地播放器的分组思路，但使用自己的玻璃胶囊语言）。
 /// - 顶部：返回、标题/大小、锁定
@@ -118,6 +119,13 @@ struct PlayerScreen: View {
                 onTwoFingerBegan: { beginTwoFinger() },
                 onTwoFingerChanged: { scale, translation in changeTwoFinger(scale, translation) },
                 onTwoFingerEnded: { endTwoFinger() },
+                onSpeedLongPressBegan: {
+                    guard !model.isLocked else { return }
+                    startLongPressSpeed()
+                },
+                onSpeedLongPressEnded: {
+                    finishLongPressSpeed()
+                },
                 baselineProvider: { axis in baseline(for: axis) }
             )
             .ignoresSafeArea()
@@ -452,11 +460,15 @@ struct PlayerScreen: View {
     }
 
     /// 长按成立：临时以设置倍率播放。
+    /// 无论当前是播放、暂停还是缓冲，都直接以目标倍速开始播放，避免状态不同步导致「长按没反应」。
     private func startLongPressSpeed() {
+        guard !isLongPressSpeed else { return }
         speedBeforeLongPress = model.speed
         isLongPressSpeed = true
-        if !model.isPlaying { model.play() }
-        model.setSpeed(settings.longPressSpeed)
+        // 长按期间不自动隐藏控制层（否则控件被移除会中断按压，倍速被提前恢复）
+        hideToken += 1
+        model.playAtSpeed(settings.longPressSpeed)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         flashHUD("\(formatSpeed(settings.longPressSpeed))x 快播（松开恢复）", icon: "forward.fill", autoHide: 6.0)
     }
 
@@ -465,7 +477,9 @@ struct PlayerScreen: View {
         guard isLongPressSpeed else { return }
         model.setSpeed(speedBeforeLongPress)
         isLongPressSpeed = false
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         flashHUD("已恢复 \(formatSpeed(model.speed))x", icon: "speedometer", autoHide: 0.9)
+        scheduleHideControls()
     }
 
     /// 退出/切集时若仍处于长按倍速状态，恢复原速，避免残留 3x。
@@ -583,6 +597,7 @@ struct PlayerScreen: View {
     // MARK: - 播放页按钮动作
 
     private func lockScreen() {
+        restoreLongPressSpeed()
         withAnimation(.easeInOut(duration: 0.18)) {
             model.isLocked = true
             model.showControls = false
@@ -1050,8 +1065,10 @@ private struct HUDView: View {
 
 // MARK: - 播放/暂停键的 UIKit 触摸层
 
-/// 透明 UIButton：touchDown 启动长按定时器，touchUpInside 区分单击 / 长按，
-/// 使用系统控件本身的触摸跟踪，避免自定义 UIView 在某些容器里收不到触摸。
+/// 透明 UIButton + UILongPressGestureRecognizer：
+/// - 轻点：touchUpInside → onTap（切换播放/暂停）
+/// - 长按 0.30s：手势识别器 .began → onLongPressStart；松手/取消 .ended/.cancelled → onLongPressEnd
+/// 识别器挂在持久的 UIView 上，SwiftUI 因倍速状态刷新界面时不会打断手势，比手动定时器可靠。
 private struct PlayButtonTouchView: UIViewRepresentable {
     let onTap: () -> Void
     let onLongPressStart: () -> Void
@@ -1062,11 +1079,15 @@ private struct PlayButtonTouchView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .custom)
         button.backgroundColor = .clear
-        button.isUserInteractionEnabled = true
-        button.addTarget(context.coordinator, action: #selector(Coordinator.touchDown), for: .touchDown)
-        button.addTarget(context.coordinator, action: #selector(Coordinator.touchUpInside), for: .touchUpInside)
-        button.addTarget(context.coordinator, action: #selector(Coordinator.touchUpOutside), for: .touchUpOutside)
-        button.addTarget(context.coordinator, action: #selector(Coordinator.touchCancel), for: .touchCancel)
+        button.isExclusiveTouch = true
+        button.addTarget(context.coordinator, action: #selector(Coordinator.handleTap), for: .touchUpInside)
+        let longPress = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleLongPress(_:))
+        )
+        longPress.minimumPressDuration = 0.30
+        longPress.allowableMovement = 24
+        button.addGestureRecognizer(longPress)
         return button
     }
 
@@ -1074,52 +1095,42 @@ private struct PlayButtonTouchView: UIViewRepresentable {
         context.coordinator.parent = self
     }
 
+    static func dismantleUIView(_ uiView: UIButton, coordinator: Coordinator) {
+        // 控件被移除（自动隐藏/退出播放页）时兜底恢复原速
+        coordinator.finishIfNeeded()
+    }
+
     final class Coordinator: NSObject {
         var parent: PlayButtonTouchView
-        private var timer: Timer?
-        private var longPressFired = false
+        private var longPressActive = false
+        private var suppressTapUntil: CFTimeInterval = 0
 
         init(_ parent: PlayButtonTouchView) { self.parent = parent }
 
-        private func cancelTimer() {
-            timer?.invalidate()
-            timer = nil
+        @objc func handleTap() {
+            if longPressActive { return }
+            if CACurrentMediaTime() < suppressTapUntil { return }
+            parent.onTap()
         }
 
-        @objc func touchDown() {
-            longPressFired = false
-            cancelTimer()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
-                guard let self else { return }
-                self.longPressFired = true
-                self.parent.onLongPressStart()
+        @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                guard !longPressActive else { return }
+                longPressActive = true
+                parent.onLongPressStart()
+            case .ended, .cancelled, .failed:
+                finishIfNeeded()
+            default:
+                break
             }
         }
 
-        @objc func touchUpInside() {
-            cancelTimer()
-            if longPressFired {
-                longPressFired = false
-                parent.onLongPressEnd()
-            } else {
-                parent.onTap()
-            }
-        }
-
-        @objc func touchUpOutside() {
-            cancelTimer()
-            if longPressFired {
-                longPressFired = false
-                parent.onLongPressEnd()
-            }
-        }
-
-        @objc func touchCancel() {
-            cancelTimer()
-            if longPressFired {
-                longPressFired = false
-                parent.onLongPressEnd()
-            }
+        func finishIfNeeded() {
+            guard longPressActive else { return }
+            longPressActive = false
+            suppressTapUntil = CACurrentMediaTime() + 0.35
+            parent.onLongPressEnd()
         }
     }
 }

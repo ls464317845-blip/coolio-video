@@ -143,11 +143,18 @@ struct SettingsView: View {
         .onAppear { crypto.refresh() }
         .sheet(isPresented: $showFolderPicker) {
             FolderPicker(onPick: { url, bookmark in
-                library.authorizeFolder(url, bookmarkData: bookmark)
+                let result = library.authorizeFolder(url: url, bookmarkData: bookmark)
                 showFolderPicker = false
+                let text = result.error ?? "已添加授权文件夹：\(result.name)"
+                // 等 sheet 完全收起后再弹提示，避免弹窗被正在消失的 sheet 吞掉
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    message = text
+                }
             }, onReject: { reason in
-                message = reason
                 showFolderPicker = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    message = reason
+                }
             }, onDismiss: {
                 showFolderPicker = false
             })
