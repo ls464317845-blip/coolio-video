@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 ///   否则系统会退化为「选文件」模式（这正是之前能选到文件的原因）；
 /// - 返回的是 security-scoped URL，可保存 bookmark 递归访问整个文件夹。
 struct FolderPicker: UIViewControllerRepresentable {
-    let onPick: (URL) -> Void
+    /// 返回安全作用域 URL 与在用户选中当下立即生成的 bookmark（延迟生成会失败）
+    let onPick: (URL, Data) -> Void
     let onReject: (String) -> Void
     /// 用户取消时关闭外层 sheet，同步 SwiftUI 状态
     let onDismiss: () -> Void
@@ -48,19 +49,34 @@ struct FolderPicker: UIViewControllerRepresentable {
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            let picked = urls.first
-            controller.dismiss(animated: true) {
-                guard let url = picked else {
-                    self.parent.onDismiss()
-                    return
-                }
-                // 双保险：只有确认为目录才授权
-                let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
-                let isDirectory = values?.isDirectory ?? url.hasDirectoryPath
-                if isDirectory {
-                    self.parent.onPick(url)
-                } else {
+            guard let url = urls.first else {
+                controller.dismiss(animated: true) { self.parent.onDismiss() }
+                return
+            }
+            let didAccess = url.startAccessingSecurityScopedResource()
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+            guard (values?.isDirectory ?? url.hasDirectoryPath) else {
+                if didAccess { url.stopAccessingSecurityScopedResource() }
+                controller.dismiss(animated: true) {
                     self.parent.onReject(VaultError.notFolder.localizedDescription)
+                }
+                return
+            }
+            // 关键：在用户选中的这一刻（picker 仍在前台）生成 bookmark，避免 dismiss 后权限失效
+            do {
+                let data = try url.bookmarkData(
+                    options: [.minimalBookmark],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+                controller.dismiss(animated: true) {
+                    self.parent.onPick(url, data)
+                    if didAccess { url.stopAccessingSecurityScopedResource() }
+                }
+            } catch {
+                if didAccess { url.stopAccessingSecurityScopedResource() }
+                controller.dismiss(animated: true) {
+                    self.parent.onReject("授权文件夹失败：\(error.localizedDescription)")
                 }
             }
         }

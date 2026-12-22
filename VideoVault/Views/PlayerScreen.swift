@@ -447,6 +447,7 @@ struct PlayerScreen: View {
             } onLongPressEnd: {
                 finishLongPressSpeed()
             }
+            .frame(width: 56, height: 56)
         }
     }
 
@@ -1049,80 +1050,76 @@ private struct HUDView: View {
 
 // MARK: - 播放/暂停键的 UIKit 触摸层
 
-/// 透明 UIView：用 touches + 定时器判定「单击 / 长按」，不依赖 SwiftUI 手势竞争。
+/// 透明 UIButton：touchDown 启动长按定时器，touchUpInside 区分单击 / 长按，
+/// 使用系统控件本身的触摸跟踪，避免自定义 UIView 在某些容器里收不到触摸。
 private struct PlayButtonTouchView: UIViewRepresentable {
     let onTap: () -> Void
     let onLongPressStart: () -> Void
     let onLongPressEnd: () -> Void
 
-    func makeUIView(context: Context) -> PlayButtonTouchUIView {
-        let view = PlayButtonTouchUIView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = true
-        return view
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.backgroundColor = .clear
+        button.isUserInteractionEnabled = true
+        button.addTarget(context.coordinator, action: #selector(Coordinator.touchDown), for: .touchDown)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.touchUpInside), for: .touchUpInside)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.touchUpOutside), for: .touchUpOutside)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.touchCancel), for: .touchCancel)
+        return button
     }
 
-    func updateUIView(_ uiView: PlayButtonTouchUIView, context: Context) {
-        uiView.onTap = onTap
-        uiView.onLongPressStart = onLongPressStart
-        uiView.onLongPressEnd = onLongPressEnd
-    }
-}
-
-private final class PlayButtonTouchUIView: UIView {
-    var onTap: (() -> Void)?
-    var onLongPressStart: (() -> Void)?
-    var onLongPressEnd: (() -> Void)?
-
-    private var timer: Timer?
-    private var longPressFired = false
-    private var gestureCancelled = false
-    private var startPoint: CGPoint = .zero
-
-    deinit { timer?.invalidate() }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let point = touches.first?.location(in: self) else { return }
-        startPoint = point
-        longPressFired = false
-        gestureCancelled = false
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
-            guard let self, !self.gestureCancelled else { return }
-            self.longPressFired = true
-            self.onLongPressStart?()
-        }
+    func updateUIView(_ uiView: UIButton, context: Context) {
+        context.coordinator.parent = self
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let point = touches.first?.location(in: self) else { return }
-        if !longPressFired && hypot(point.x - startPoint.x, point.y - startPoint.y) > 24 {
-            // 手指明显移动：既不算点击，也不触发长按
-            gestureCancelled = true
+    final class Coordinator: NSObject {
+        var parent: PlayButtonTouchView
+        private var timer: Timer?
+        private var longPressFired = false
+
+        init(_ parent: PlayButtonTouchView) { self.parent = parent }
+
+        private func cancelTimer() {
             timer?.invalidate()
             timer = nil
         }
-    }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        timer?.invalidate()
-        timer = nil
-        if longPressFired {
+        @objc func touchDown() {
             longPressFired = false
-            onLongPressEnd?()
-        } else if !gestureCancelled {
-            onTap?()
+            cancelTimer()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.longPressFired = true
+                self.parent.onLongPressStart()
+            }
         }
-        gestureCancelled = false
-    }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        timer?.invalidate()
-        timer = nil
-        if longPressFired {
-            longPressFired = false
-            onLongPressEnd?()
+        @objc func touchUpInside() {
+            cancelTimer()
+            if longPressFired {
+                longPressFired = false
+                parent.onLongPressEnd()
+            } else {
+                parent.onTap()
+            }
         }
-        gestureCancelled = false
+
+        @objc func touchUpOutside() {
+            cancelTimer()
+            if longPressFired {
+                longPressFired = false
+                parent.onLongPressEnd()
+            }
+        }
+
+        @objc func touchCancel() {
+            cancelTimer()
+            if longPressFired {
+                longPressFired = false
+                parent.onLongPressEnd()
+            }
+        }
     }
 }

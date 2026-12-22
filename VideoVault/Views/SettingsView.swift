@@ -142,8 +142,8 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { crypto.refresh() }
         .sheet(isPresented: $showFolderPicker) {
-            FolderPicker(onPick: { url in
-                library.authorizeFolder(url)
+            FolderPicker(onPick: { url, bookmark in
+                library.authorizeFolder(url, bookmarkData: bookmark)
                 showFolderPicker = false
             }, onReject: { reason in
                 message = reason

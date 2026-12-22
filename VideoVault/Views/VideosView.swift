@@ -171,8 +171,8 @@ struct VideosView: View {
             .ignoresSafeArea()
         }
         .sheet(isPresented: $showFolderPicker) {
-            FolderPicker { url in
-                library.authorizeFolder(url)
+            FolderPicker { url, bookmark in
+                library.authorizeFolder(url, bookmarkData: bookmark)
                 showFolderPicker = false
             } onReject: { message in
                 library.errorMessage = message

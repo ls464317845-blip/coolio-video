@@ -119,6 +119,23 @@ final class VideoLibrary: ObservableObject {
     /// 由 FolderPicker 选中文件夹后调用：只接受文件夹；保存 bookmark、立即解析访问、刷新。
     func authorizeFolder(_ url: URL) {
         let didAccess = url.startAccessingSecurityScopedResource()
+        do {
+            let data = try url.bookmarkData(
+                options: [.minimalBookmark],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            authorizeFolder(url, bookmarkData: data, didStartAccess: didAccess)
+        } catch {
+            if didAccess { url.stopAccessingSecurityScopedResource() }
+            errorMessage = "授权文件夹失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 由选择器在创建 bookmark 后调用：bookmark 必须在用户选中目录时立即生成，
+    /// 延迟到选择器 dismiss 后再生成可能失败，导致「选了但保存不了」。
+    func authorizeFolder(_ url: URL, bookmarkData data: Data, didStartAccess: Bool? = nil) {
+        let didAccess = didStartAccess ?? url.startAccessingSecurityScopedResource()
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
         let isDirectory = values?.isDirectory ?? url.hasDirectoryPath
         guard isDirectory else {
@@ -127,11 +144,6 @@ final class VideoLibrary: ObservableObject {
             return
         }
         do {
-            let data = try url.bookmarkData(
-                options: [.minimalBookmark],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
             let name = url.lastPathComponent
             if let index = authorizedFolders.firstIndex(where: { $0.name == name }) {
                 let old = authorizedFolders[index]
