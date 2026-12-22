@@ -467,9 +467,11 @@ struct PlayerScreen: View {
         isLongPressSpeed = true
         // 长按期间不自动隐藏控制层（否则控件被移除会中断按压，倍速被提前恢复）
         hideToken += 1
-        model.playAtSpeed(settings.longPressSpeed)
+        // 兜底：若存储的倍率异常（≤1x）则按 3x 快播，避免「长按了但看不出变化」
+        let target = settings.longPressSpeed > 1.05 ? settings.longPressSpeed : 3.0
+        model.playAtSpeed(target)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        flashHUD("\(formatSpeed(settings.longPressSpeed))x 快播（松开恢复）", icon: "forward.fill", autoHide: 6.0)
+        flashHUD("\(formatSpeed(target))x 快播（松开恢复）", icon: "forward.fill", autoHide: 6.0)
     }
 
     /// 松手：结束长按倍速并恢复原速。

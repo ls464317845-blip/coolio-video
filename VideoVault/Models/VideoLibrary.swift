@@ -338,6 +338,10 @@ final class VideoLibrary: ObservableObject {
         var items: [VideoItem] = []
 
         for case let url as URL in enumerator {
+            // Apple《Providing access to directories》示例：枚举子项时逐项开启安全作用域访问
+            // （自有沙盒目录返回 false，无副作用；文件提供者目录子项需要它才能读到元数据）
+            let itemScoped = url.startAccessingSecurityScopedResource()
+            defer { if itemScoped { url.stopAccessingSecurityScopedResource() } }
             let ext = url.pathExtension.lowercased()
             if encrypted {
                 guard ext == "vvenc" else { continue }

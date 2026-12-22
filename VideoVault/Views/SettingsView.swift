@@ -140,7 +140,13 @@ struct SettingsView: View {
         }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { crypto.refresh() }
+        .onAppear {
+            crypto.refresh()
+            // 修正历史遗留的无效长按倍率（避免长按倍速看起来无效）
+            if ![1.5, 2.0, 2.5, 3.0, 4.0].contains(settings.longPressSpeed) {
+                settings.longPressSpeed = 3.0
+            }
+        }
         .sheet(isPresented: $showFolderPicker) {
             FolderPicker(onPick: { url, bookmark in
                 let result = library.authorizeFolder(url: url, bookmarkData: bookmark)
