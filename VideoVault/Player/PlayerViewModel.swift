@@ -309,11 +309,11 @@ final class PlayerViewModel: ObservableObject {
         selectedSubtitleID = nil
     }
 
-    /// 关闭内嵌字幕（selectMediaOption(in:) 表示该特征不选择任何轨道）。
+    /// 关闭内嵌字幕（该特征不选择任何轨道）。
     private func deselectEmbeddedSubtitles() {
         Task { [weak self] in
             guard let item = self?.player.currentItem else { return }
-            try? await item.selectMediaOption(in: .legible)
+            try? await item.selectMediaOption(nil, in: .legible)
         }
     }
 

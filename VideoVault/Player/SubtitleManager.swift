@@ -59,7 +59,7 @@ enum SubtitleManager {
         if let utf16 = String(data: data, encoding: .utf16) { return utf16 }
         // GB 系中文旧字幕：NSStringEncoding 与 CF 编码注册表同值（0x0694 GB18030 / 0x0693 GBK / 0x0692 GB2312）。
         // 平台不支持时 String(data:encoding:) 返回 nil，自然落到下一个回退分支。
-        for rawValue: Int in [0x0694, 0x0693, 0x0692] {
+        for rawValue: UInt in [0x0694, 0x0693, 0x0692] {
             if let gbk = String(data: data, encoding: String.Encoding(rawValue: rawValue)) { return gbk }
         }
         // 兜底：有损 UTF-8，保证有内容可解析
