@@ -306,7 +306,7 @@ final class PlayerViewModel: ObservableObject {
             let option = embeddedSubtitleOptions[index]
             Task { [weak self] in
                 guard let item = self?.player.currentItem else { return }
-                try? await item.selectMediaOption(option, inMediaSelectionGroup: group)
+                try? await item.select(option, in: group)
             }
             selectedSubtitleID = id
             return
@@ -320,7 +320,7 @@ final class PlayerViewModel: ObservableObject {
         guard let group = subtitleGroup else { return }
         Task { [weak self] in
             guard let item = self?.player.currentItem else { return }
-            try? await item.selectMediaOption(nil, inMediaSelectionGroup: group)
+            try? await item.select(nil, in: group)
         }
     }
 
@@ -334,7 +334,7 @@ final class PlayerViewModel: ObservableObject {
         let option = embeddedAudioOptions[index]
         Task { [weak self] in
             guard let item = self?.player.currentItem else { return }
-            try? await item.selectMediaOption(option, inMediaSelectionGroup: group)
+            try? await item.select(option, in: group)
         }
         selectedAudioID = "a\(index)"
     }
