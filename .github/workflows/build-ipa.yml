@@ -7,10 +7,21 @@ name: Build Unsigned IPA
 # 3) 运行完成后，在本次运行的 Artifacts 里下载 VideoVault-unsigned，解压即 IPA
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label（可换池绕开排队，如 macos-14 / macos-15）'
+        required: false
+        default: 'macos-latest'
+      build_only:
+        description: '仅编译验证（不打包，出结果更快）'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,12 +33,22 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: Compile check only
+        if: github.event.inputs.build_only == 'true'
+        run: |
+          xcodebuild -project VideoVault.xcodeproj -scheme VideoVault \
+            -configuration Debug -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build | tail -n 80
+
       - name: Build unsigned IPA
+        if: github.event.inputs.build_only != 'true'
         run: |
           chmod +x build_unsigned_ipa.sh
           ./build_unsigned_ipa.sh
 
       - name: Upload IPA
+        if: github.event.inputs.build_only != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: VideoVault-unsigned
