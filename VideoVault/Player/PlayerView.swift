@@ -30,7 +30,8 @@ final class PlayerLayerView: UIView {
     }
 
     var onTap: (() -> Void)?
-    var onDoubleTap: (() -> Void)?
+    /// 双击回调带点击位置（屏幕坐标），供播放页按左/中/右分区做「快退 / 播放暂停 / 快进」
+    var onDoubleTap: ((CGPoint) -> Void)?
     var onPanBegan: ((PanAxis) -> Void)?
     var onPanChanged: ((PanAxis, CGFloat) -> Void)?
     var onPanEnded: ((PanAxis) -> Void)?
@@ -266,11 +267,11 @@ final class PlayerLayerView: UIView {
             let duration = now - singleStartTime
             if duration < 0.35 {
                 if now - lastTapTime < 0.32 {
-                    // 双击
+                    // 双击：带上点击位置，交播放页按分区处理
                     singleTapWork?.cancel()
                     singleTapWork = nil
                     lastTapTime = 0
-                    onDoubleTap?()
+                    onDoubleTap?(singleStartPoint)
                 } else {
                     // 延迟触发单击，避免双击时误切控制层
                     lastTapTime = now
@@ -308,7 +309,7 @@ struct PlayerView: UIViewRepresentable {
     let surface: PlayerSurfaceHandle
     let isInteractionEnabled: Bool
     let onTap: () -> Void
-    let onDoubleTap: () -> Void
+    let onDoubleTap: (CGPoint) -> Void
     let onPanBegan: (PanAxis) -> Void
     let onPanChanged: (PanAxis, CGFloat) -> Void
     let onPanEnded: (PanAxis) -> Void

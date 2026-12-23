@@ -192,6 +192,11 @@ struct VideosView: View {
         .fullScreenCover(item: $playing) { item in
             PlayerScreen(item: item) { playing = nil }
         }
+        // 画中画点「还原」：播放页此前已退出，这里重新打开该视频的播放页
+        .onReceive(NotificationCenter.default.publisher(for: .pipRestoreRequested)) { note in
+            guard let item = note.object as? VideoItem, !item.isEncrypted, playing == nil else { return }
+            play(item)
+        }
         .alert("提示", isPresented: toastBinding) {
             Button("好", role: .cancel) {}
         } message: {

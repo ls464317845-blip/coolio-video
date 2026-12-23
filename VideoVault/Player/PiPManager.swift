@@ -89,6 +89,10 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
         possibleObservation = nil
         activeObservation = nil
         controller?.delegate = nil
+        // 换到新的 layer/player 时先把旧小窗关掉，避免残留一个无法还原的悬浮窗
+        if let old = controller, old.isPictureInPictureActive {
+            old.stopPictureInPicture()
+        }
         controller = nil
 
         guard let pip = AVPictureInPictureController(playerLayer: playerLayer) else {
@@ -230,6 +234,18 @@ final class PiPManager: NSObject, ObservableObject, AVPictureInPictureController
             self.pauseIfStartFails = false
             let shouldRestore = self.restoreRequested
             let item = self.pendingRestoreItem
+            // 小窗播放期间播放页已退出、无人写进度：停止时把当前位置落盘，
+            // 还原后新播放页才能接着小窗的进度继续。
+            if let item, !item.isEncrypted, let player = self.retainedPlayer {
+                let t = player.currentTime().seconds
+                let d = player.currentItem?.duration.seconds ?? 0
+                if t.isFinite, d.isFinite, t >= 1, d > 1 {
+                    PlaybackProgressStore.shared.update(
+                        id: item.id, time: t, duration: d,
+                        name: item.name, sourceKey: item.source.key
+                    )
+                }
+            }
             self.restoreRequested = false
             self.pendingRestoreItem = nil
             if shouldRestore, let item {

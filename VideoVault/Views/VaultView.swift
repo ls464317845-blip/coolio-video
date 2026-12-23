@@ -51,6 +51,12 @@ struct VaultView: View {
         .fullScreenCover(item: $playing) { item in
             PlayerScreen(item: item) { playing = nil }
         }
+        // 画中画点「还原」：播放页此前已退出，这里重新打开该私密视频的播放页
+        .onReceive(NotificationCenter.default.publisher(for: .pipRestoreRequested)) { note in
+            guard let item = note.object as? VideoItem, item.isEncrypted, playing == nil else { return }
+            guard crypto.isUnlocked else { return }
+            play(item)
+        }
     }
 
     // MARK: - 首次设置

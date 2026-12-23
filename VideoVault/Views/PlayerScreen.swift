@@ -44,6 +44,8 @@ struct PlayerScreen: View {
     @State private var showEpisodes = false
     @State private var isLandscape = false
     @State private var lastSavedTime: Double = -100
+    /// 已播放到结尾（非循环模式）：显示「重新播放」浮层
+    @State private var playbackFinished = false
     @State private var tempURL: URL?
     /// 用户是否手动切换过横竖屏：手动后不再被宽高比自动识别覆盖
     @State private var didManualOrientation = false
@@ -53,11 +55,17 @@ struct PlayerScreen: View {
     @State private var speedBeforeLongPress: Double = 1.0
     @State private var isLongPressSpeed = false
 
-    /// 是否显示系统状态栏：仅在竖屏、设置开启、控制层隐藏且未锁定时显示
-    private var showSystemStatusBar: Bool {
+    /// 状态栏是否可见由独立状态驱动：控制层淡出完成后再显示状态栏，
+    /// 避免「控制层消失」与「状态栏出现」同帧发生导致安全区跳变、画面闪一下。
+    @State private var statusBarVisible = false
+
+    /// 状态栏的目标状态：仅竖屏、设置开启、控制层隐藏且未锁定时显示
+    private var shouldShowSystemStatusBar: Bool {
         guard !model.showControls, !model.isLocked else { return false }
         return settings.showStatusBarInPortrait && !isLandscape
     }
+
+    private var showSystemStatusBar: Bool { statusBarVisible }
 
     /// 是否显示角落时间信息：竖屏显示状态栏时不显示；竖屏关闭状态栏时显示；横屏隐藏控制层后仍显示
     private var showTimeInfo: Bool {
@@ -113,7 +121,7 @@ struct PlayerScreen: View {
                 surface: surface,
                 isInteractionEnabled: !model.isLocked,
                 onTap: { toggleControls() },
-                onDoubleTap: { handleDoubleTap() },
+                onDoubleTap: { point in handleDoubleTap(at: point) },
                 onPanBegan: { axis in beginPan(axis) },
                 onPanChanged: { axis, delta in changePan(axis, delta) },
                 onPanEnded: { _ in scheduleHideControls() },
@@ -165,6 +173,12 @@ struct PlayerScreen: View {
                 playbackErrorPanel(error)
             }
 
+            // 播放结束：重新播放浮层
+            if playbackFinished, model.playbackError == nil {
+                replayOverlay
+                    .transition(.opacity)
+            }
+
             if model.isLocked {
                 lockedOverlay
             } else if model.showControls {
@@ -193,7 +207,14 @@ struct PlayerScreen: View {
         .onChange(of: scenePhase) { _, phase in
             handleScenePhase(phase)
         }
+        .onChange(of: model.showControls) { _, _ in refreshStatusBar() }
+        .onChange(of: model.isLocked) { _, _ in refreshStatusBar() }
+        .onChange(of: isLandscape) { _, _ in refreshStatusBar() }
         .onReceive(model.$currentTime) { time in
+            // 拖回中间后自动收起「重新播放」浮层
+            if playbackFinished, model.duration > 1, time < model.duration - 1.5 {
+                playbackFinished = false
+            }
             handleTick(time)
         }
         .onReceive(model.$naturalSize) { size in
@@ -285,10 +306,24 @@ struct PlayerScreen: View {
         scheduleHideControls()
     }
 
-    private func handleDoubleTap() {
+    /// 双击分区（VLC / nPlayer / Infuse 通行交互）：左 1/3 快退 10 秒、右 1/3 快进 10 秒、中间播放/暂停。
+    private func handleDoubleTap(at point: CGPoint) {
         guard !model.isLocked else { return }
-        model.togglePlay()
-        flashHUD(model.isPlaying ? "播放" : "暂停", icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: 0.8)
+        let width = max(surface.view?.bounds.width ?? 1, 1)
+        let ratio = point.x / width
+        if ratio < 0.35 {
+            model.skip(-10)
+            flashHUD("快退 10 秒", icon: "gobackward.10", autoHide: 0.9)
+        } else if ratio > 0.65 {
+            model.skip(10)
+            flashHUD("快进 10 秒", icon: "goforward.10", autoHide: 0.9)
+        } else {
+            playbackFinished = false
+            model.togglePlay()
+            flashHUD(model.isPlaying ? "播放" : "暂停",
+                     icon: model.isPlaying ? "play.fill" : "pause.fill", autoHide: 0.8)
+        }
+        scheduleHideControls()
     }
 
     // MARK: - 控制层
@@ -697,13 +732,21 @@ struct PlayerScreen: View {
         }
         ensurePiPAttached()
         pip.start(restoreItem: currentItem, pauseOnFailure: false)
-        // 启动画中画后关闭播放页回到视频列表，画中画继续播放；
-        // iOS 不允许 App 主动切到主屏幕，用户上滑回桌面即可看到画中画。
         saveProgressNow()
         saveTransform()
         restoreLongPressSpeed()
-        onExit()
-        dismiss()
+        // 启动是异步的：等系统回调后再退页。失败则留在播放页提示，避免画面直接消失。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard pip.isActiveOrPending else {
+                flashHUD("画中画启动失败，请重试", icon: "pip.exit", autoHide: 2.0)
+                return
+            }
+            // 小窗为竖屏形态：退页前先把界面锁回竖屏，否则列表页会停在横屏。
+            OrientationControl.lock(.portrait)
+            isLandscape = false
+            onExit()
+            dismiss()
+        }
     }
 
     // MARK: - 播放进度
@@ -736,6 +779,19 @@ struct PlayerScreen: View {
     }
 
     // MARK: - HUD / 控制层自动隐藏
+
+    /// 控制层显隐、锁定、横竖屏变化后同步状态栏：隐藏时延迟一小段（等控制层淡出）再显示，
+    /// 显示时立即隐藏，避免两段动画同帧抢布局造成闪跳。
+    private func refreshStatusBar() {
+        guard shouldShowSystemStatusBar else {
+            statusBarVisible = false
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+            guard shouldShowSystemStatusBar else { return }
+            statusBarVisible = true
+        }
+    }
 
     private func flashHUD(_ text: String, icon: String, progress: CGFloat? = nil, autoHide: Double = 1.0) {
         hudToken += 1
@@ -797,10 +853,12 @@ struct PlayerScreen: View {
         model.onReachedEnd = { [weak modelRef = model] in
             guard let modelRef else { return }
             PlaybackProgressStore.shared.remove(id: modelRef.progressKey)
+            playbackFinished = true
         }
         loadPlayback(for: currentItem, resumeFromSaved: true, autoPlay: true)
         startPiPAttachPolling(attempts: 30)
         scheduleHideControls()
+        refreshStatusBar()
     }
 
     private func loadPlayback(for item: VideoItem, resumeFromSaved: Bool, autoPlay: Bool, hudMessage: String? = nil) {
@@ -810,6 +868,7 @@ struct PlayerScreen: View {
             tempURL = url
             if let old, old != url { library.removeTemporaryFile(old) }
             model.load(url: url)
+            playbackFinished = false
             // 同目录外部字幕候选（与视频同名时自动启用）
             model.setExternalSubtitleCandidates(
                 library.externalSubtitleURLs(for: item),
@@ -1008,6 +1067,33 @@ struct PlayerScreen: View {
 
     private func retryPlayback() {
         loadPlayback(for: currentItem, resumeFromSaved: true, autoPlay: true, hudMessage: "正在重试…")
+    }
+
+    /// 播放结束后的「重新播放」浮层。
+    private var replayOverlay: some View {
+        Button {
+            playbackFinished = false
+            model.seek(to: 0)
+            model.play()
+            scheduleHideControls()
+        } label: {
+            VStack(spacing: 8) {
+                Image(systemName: "arrow.counterclockwise.circle.fill")
+                    .font(.system(size: 48))
+                Text("重新播放")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("重新播放")
     }
 
     /// 字幕 / 音轨面板：关闭、内嵌字幕轨、外部字幕文件、音轨切换。
