@@ -43,6 +43,8 @@ final class PlayerViewModel: ObservableObject {
 
     var hasActiveSubtitle: Bool { selectedSubtitleID != nil }
 
+    private var subtitleGroup: AVMediaSelectionGroup?
+    private var audioGroup: AVMediaSelectionGroup?
     private var embeddedSubtitleOptions: [AVMediaSelectionOption] = []
     private var embeddedAudioOptions: [AVMediaSelectionOption] = []
     private var externalCandidates: [URL] = []
@@ -113,6 +115,8 @@ final class PlayerViewModel: ObservableObject {
         naturalSize = .zero
         isBuffering = false
         playbackError = nil
+        subtitleGroup = nil
+        audioGroup = nil
         embeddedSubtitleOptions = []
         embeddedAudioOptions = []
         subtitleOptions = []
@@ -235,6 +239,7 @@ final class PlayerViewModel: ObservableObject {
             guard let self, let item, self.player.currentItem === item else { return }
             DispatchQueue.main.async {
                 guard self.player.currentItem === item else { return }
+                self.subtitleGroup = group
                 self.embeddedSubtitleOptions = group?.options ?? []
                 self.rebuildSubtitleOptions()
             }
@@ -244,6 +249,7 @@ final class PlayerViewModel: ObservableObject {
             guard let self, let item, self.player.currentItem === item else { return }
             DispatchQueue.main.async {
                 guard self.player.currentItem === item else { return }
+                self.audioGroup = group
                 let options = group?.options ?? []
                 self.embeddedAudioOptions = options
                 self.audioOptions = options.enumerated().map { idx, option in
@@ -296,11 +302,11 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         if let id, id.hasPrefix("e"), let index = Int(id.dropFirst()),
-           index < embeddedSubtitleOptions.count {
+           index < embeddedSubtitleOptions.count, let group = subtitleGroup {
             let option = embeddedSubtitleOptions[index]
             Task { [weak self] in
                 guard let item = self?.player.currentItem else { return }
-                try? await item.selectMediaOption(option, in: .legible)
+                try? await item.selectMediaOption(option, inMediaSelectionGroup: group)
             }
             selectedSubtitleID = id
             return
@@ -309,17 +315,18 @@ final class PlayerViewModel: ObservableObject {
         selectedSubtitleID = nil
     }
 
-    /// 关闭内嵌字幕（该特征不选择任何轨道）。
+    /// 关闭内嵌字幕（该轨道组不选择任何选项）。
     private func deselectEmbeddedSubtitles() {
+        guard let group = subtitleGroup else { return }
         Task { [weak self] in
             guard let item = self?.player.currentItem else { return }
-            try? await item.selectMediaOption(nil, in: .legible)
+            try? await item.selectMediaOption(nil, inMediaSelectionGroup: group)
         }
     }
 
     /// 切换音轨（仅内嵌音轨；nil 恢复默认第一轨）。
     func selectAudio(id: String?) {
-        guard !embeddedAudioOptions.isEmpty else { return }
+        guard !embeddedAudioOptions.isEmpty, let group = audioGroup else { return }
         var index = 0
         if let id, let parsed = Int(id.dropFirst()), parsed < embeddedAudioOptions.count {
             index = parsed
@@ -327,7 +334,7 @@ final class PlayerViewModel: ObservableObject {
         let option = embeddedAudioOptions[index]
         Task { [weak self] in
             guard let item = self?.player.currentItem else { return }
-            try? await item.selectMediaOption(option, in: .audible)
+            try? await item.selectMediaOption(option, inMediaSelectionGroup: group)
         }
         selectedAudioID = "a\(index)"
     }
