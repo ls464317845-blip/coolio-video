@@ -43,8 +43,6 @@ final class PlayerViewModel: ObservableObject {
 
     var hasActiveSubtitle: Bool { selectedSubtitleID != nil }
 
-    private var subtitleGroup: AVMediaSelectionGroup?
-    private var audioGroup: AVMediaSelectionGroup?
     private var embeddedSubtitleOptions: [AVMediaSelectionOption] = []
     private var embeddedAudioOptions: [AVMediaSelectionOption] = []
     private var externalCandidates: [URL] = []
@@ -115,8 +113,6 @@ final class PlayerViewModel: ObservableObject {
         naturalSize = .zero
         isBuffering = false
         playbackError = nil
-        subtitleGroup = nil
-        audioGroup = nil
         embeddedSubtitleOptions = []
         embeddedAudioOptions = []
         subtitleOptions = []
@@ -183,8 +179,8 @@ final class PlayerViewModel: ObservableObject {
             }
             .store(in: &itemCancellables)
 
-        // 缓冲状态：耗尽 → 显示加载；跟上 / 恢复 → 隐藏
-        item.publisher(for: \.playbackBufferEmpty)
+        // 缓冲状态：耗尽 → 显示加载；跟上 → 隐藏
+        item.publisher(for: \.isPlaybackBufferEmpty)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak item] empty in
                 guard let self, let item, self.player.currentItem === item, empty else { return }
@@ -192,19 +188,11 @@ final class PlayerViewModel: ObservableObject {
             }
             .store(in: &itemCancellables)
 
-        item.publisher(for: \.playbackLikelyToKeepUp)
+        item.publisher(for: \.isPlaybackLikelyToKeepUp)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak item] keepUp in
                 guard let self, let item, self.player.currentItem === item, keepUp else { return }
                 self.isBuffering = false
-            }
-            .store(in: &itemCancellables)
-
-        item.publisher(for: \.playbackStalled)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak item] stalled in
-                guard let self, let item, self.player.currentItem === item else { return }
-                self.isBuffering = stalled
             }
             .store(in: &itemCancellables)
 
@@ -242,11 +230,11 @@ final class PlayerViewModel: ObservableObject {
         selectionsLoadedItem = item
         let asset = item.asset
 
-        asset.loadMediaSelectionGroup(for: .subtitle) { [weak self, weak item] group, _ in
+        // 字幕轨对应 AVMediaCharacteristic.legible（含字幕与隐藏字幕）
+        asset.loadMediaSelectionGroup(for: .legible) { [weak self, weak item] group, _ in
             guard let self, let item, self.player.currentItem === item else { return }
             DispatchQueue.main.async {
                 guard self.player.currentItem === item else { return }
-                self.subtitleGroup = group
                 self.embeddedSubtitleOptions = group?.options ?? []
                 self.rebuildSubtitleOptions()
             }
@@ -256,18 +244,13 @@ final class PlayerViewModel: ObservableObject {
             guard let self, let item, self.player.currentItem === item else { return }
             DispatchQueue.main.async {
                 guard self.player.currentItem === item else { return }
-                self.audioGroup = group
                 let options = group?.options ?? []
                 self.embeddedAudioOptions = options
                 self.audioOptions = options.enumerated().map { idx, option in
                     TrackOption(id: "a\(idx)", title: Self.optionTitle(option, fallback: "音轨 \(idx + 1)"))
                 }
-                if let selected = group?.selectedOption,
-                   let idx = options.firstIndex(where: { $0 === selected }) {
-                    self.selectedAudioID = "a\(idx)"
-                } else {
-                    self.selectedAudioID = options.isEmpty ? nil : "a0"
-                }
+                // 默认高亮第一轨（系统默认选择）
+                self.selectedAudioID = options.isEmpty ? nil : "a0"
             }
         }
     }
@@ -284,8 +267,8 @@ final class PlayerViewModel: ObservableObject {
 
     private static func optionTitle(_ option: AVMediaSelectionOption, fallback: String) -> String {
         if !option.displayName.isEmpty { return option.displayName }
-        if let language = option.commonLanguage, !language.isEmpty { return language }
-        if let code = option.locale?.languageCode, !code.isEmpty { return code }
+        if let tag = option.extendedLanguageTag, !tag.isEmpty { return tag }
+        if let identifier = option.locale?.identifier, !identifier.isEmpty { return identifier }
         return fallback
     }
 
@@ -302,36 +285,51 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// 选择字幕；nil 关闭。内嵌走 AVMediaSelectionGroup，外部文件解析后叠加渲染。
+    /// 选择字幕；nil 关闭。内嵌走 AVPlayerItem 的异步轨道选择 API，外部文件解析后叠加渲染。
     func selectSubtitle(id: String?) {
         activeExternalCues = []
         subtitleText = nil
         if let id, id.hasPrefix("x:") {
-            if let group = subtitleGroup { player.currentItem?.select(nil, for: group) }
+            deselectEmbeddedSubtitles()
             selectedSubtitleID = id
             activateExternalSubtitle(at: URL(fileURLWithPath: String(id.dropFirst(2))))
             return
         }
         if let id, id.hasPrefix("e"), let index = Int(id.dropFirst()),
-           index < embeddedSubtitleOptions.count, let group = subtitleGroup {
-            player.currentItem?.select(embeddedSubtitleOptions[index], for: group)
+           index < embeddedSubtitleOptions.count {
+            let option = embeddedSubtitleOptions[index]
+            Task { [weak self] in
+                guard let item = self?.player.currentItem else { return }
+                try? await item.selectMediaOption(option, in: .legible)
+            }
             selectedSubtitleID = id
             return
         }
-        if let group = subtitleGroup { player.currentItem?.select(nil, for: group) }
+        deselectEmbeddedSubtitles()
         selectedSubtitleID = nil
+    }
+
+    /// 关闭内嵌字幕（selectMediaOption(in:) 表示该特征不选择任何轨道）。
+    private func deselectEmbeddedSubtitles() {
+        Task { [weak self] in
+            guard let item = self?.player.currentItem else { return }
+            try? await item.selectMediaOption(in: .legible)
+        }
     }
 
     /// 切换音轨（仅内嵌音轨；nil 恢复默认第一轨）。
     func selectAudio(id: String?) {
-        guard let group = audioGroup else { return }
-        if let id, let index = Int(id.dropFirst()), index < embeddedAudioOptions.count {
-            player.currentItem?.select(embeddedAudioOptions[index], for: group)
-            selectedAudioID = id
-        } else if !embeddedAudioOptions.isEmpty {
-            player.currentItem?.select(embeddedAudioOptions[0], for: group)
-            selectedAudioID = "a0"
+        guard !embeddedAudioOptions.isEmpty else { return }
+        var index = 0
+        if let id, let parsed = Int(id.dropFirst()), parsed < embeddedAudioOptions.count {
+            index = parsed
         }
+        let option = embeddedAudioOptions[index]
+        Task { [weak self] in
+            guard let item = self?.player.currentItem else { return }
+            try? await item.selectMediaOption(option, in: .audible)
+        }
+        selectedAudioID = "a\(index)"
     }
 
     private func activateExternalSubtitle(at url: URL) {

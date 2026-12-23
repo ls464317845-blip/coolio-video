@@ -1,5 +1,4 @@
 import Foundation
-import CoreFoundation
 
 /// 一条外部字幕条目（秒）。
 struct SubtitleCue {
@@ -58,10 +57,11 @@ enum SubtitleManager {
         if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
         // UTF-16（String 会依据 BOM 自动判断字节序）
         if let utf16 = String(data: data, encoding: .utf16) { return utf16 }
-        // GB18030：kCFStringEncodingGB_18030_2000 = 0x0694，兼容 GBK / GB2312 中文旧字幕
-        let gb18030 = String.Encoding(
-            rawValue: CFStringConvertEncoding.toNSStringEncoding(CFStringEncodingID(rawValue: 0x0694)))
-        if let gbk = String(data: data, encoding: gb18030) { return gbk }
+        // GB 系中文旧字幕：NSStringEncoding 与 CF 编码注册表同值（0x0694 GB18030 / 0x0693 GBK / 0x0692 GB2312）。
+        // 平台不支持时 String(data:encoding:) 返回 nil，自然落到下一个回退分支。
+        for rawValue: Int in [0x0694, 0x0693, 0x0692] {
+            if let gbk = String(data: data, encoding: String.Encoding(rawValue: rawValue)) { return gbk }
+        }
         // 兜底：有损 UTF-8，保证有内容可解析
         return String(decoding: data, as: UTF8.self)
     }
